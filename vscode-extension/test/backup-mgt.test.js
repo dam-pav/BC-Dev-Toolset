@@ -317,8 +317,8 @@ test('shared restore repairs access after restore and upgrade with the selected 
     . ${quotePowerShell(backupMgtPath)}
     $script:events = [System.Collections.Generic.List[string]]::new()
     function Restore-DatabasesInBcContainer { $script:events.Add('restore') }
-    function Invoke-ScriptInBcContainer { param($containerName, $ScriptBlock) & $ScriptBlock }
-    function Get-NAVTenant { [pscustomobject]@{ Id='north' }; [pscustomobject]@{ Id='south' } }
+    function Invoke-ScriptInBcContainer { param($containerName, $ScriptBlock, [object[]]$ArgumentList) & $ScriptBlock @ArgumentList }
+    function Get-NAVTenant { [pscustomobject]@{ Id='north'; State='Operational' }; [pscustomobject]@{ Id='south'; State='Operational' } }
     function Invoke-BcContainerSystemApplicationUpgradeAfterRestore { $script:events.Add('upgrade') }
     function Repair-BcContainerAdministratorAfterRestore {
       param($configuration, $tenants)
@@ -345,10 +345,11 @@ test('restore distinguishes the template database from mounted tenants and rejec
         if (($tenant -join ',') -ne 'default,tenant') { throw 'Template must still be restored' }
       }
       function Invoke-BcContainerSystemApplicationUpgradeAfterRestore {}
-      function Invoke-ScriptInBcContainer { param($ScriptBlock) & $ScriptBlock }
+      function Invoke-ScriptInBcContainer { param($ScriptBlock,[object[]]$ArgumentList) & $ScriptBlock @ArgumentList }
       function Get-NAVTenant {
-        foreach ($id in (ConvertFrom-Json ${quotePowerShell(JSON.stringify(mounted))})) { [pscustomobject]@{ Id=$id } }
+        foreach ($id in (ConvertFrom-Json ${quotePowerShell(JSON.stringify(mounted))})) { [pscustomobject]@{ Id=$id; State='Operational' } }
       }
+      function Start-Sleep { param($Milliseconds) }
       function Repair-BcContainerAdministratorAfterRestore { param($tenants) 'repair:' + ($tenants -join ',') }
       $entries = @('default', 'tenant') | ForEach-Object { [pscustomobject]@{ DatabaseRole='tenant'; DatabaseName=$_ } }
       try {
@@ -358,7 +359,7 @@ test('restore distinguishes the template database from mounted tenants and rejec
     const result = spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     if (mounted.length) assert.equal(result.stdout.trim(), `repair:${mounted.join(',')}`);
-    else assert.match(result.stdout, /Database restore completed, but restored tenants are not mounted.*default/);
+    else assert.match(result.stdout, /restored tenant readiness.*default \(NotMounted\)/s);
   }
 });
 
@@ -991,7 +992,7 @@ test('multitenant restore discovers and upgrades actual restored tenants without
       function Get-BcRestoredApplicationContext { [pscustomobject]@{PlatformVersion='23.5.0.0'} }
       function Restore-DatabasesInBcContainer { $script:events.Add('restore') }
       function Invoke-ScriptInBcContainer { param($containerName,$ScriptBlock,[object[]]$ArgumentList) & $ScriptBlock @ArgumentList }
-      function Get-NAVTenant { [pscustomobject]@{Id='north'}; [pscustomobject]@{Id='south'} }
+      function Get-NAVTenant { [pscustomobject]@{Id='north';State='Operational'}; [pscustomobject]@{Id='south';State='Operational'} }
       function Get-Item { [pscustomobject]@{FullName=[IO.Path]::GetTempPath();VersionInfo=@{FileVersion='23.5.0.0'}} }
       function Test-Path { $true }
       function Get-NAVApplication { [pscustomobject]@{ApplicationVersion=$script:databaseVersion} }
@@ -1049,3 +1050,72 @@ test('multitenant restore discovers and upgrades actual restored tenants without
     }
   }
 });
+
+for (const [failureStage, expectedQuery] of [
+  ['database', /Get-NAVApplication/],
+  ['tenant-apps', /Get-NAVAppInfo.*tenant|tenant.*Get-NAVAppInfo/i],
+  ['media-packages', /Get-NAVAppInfo.*(?:media|package)|(?:media|package).*Get-NAVAppInfo/i]
+]) {
+  test(`legacy restore reports the ${failureStage} query failure safely`, () => {
+    const script = `
+      $ErrorActionPreference='Stop'
+      . ${quotePowerShell(backupMgtPath)}
+      $script:events=[Collections.Generic.List[string]]::new()
+      function Get-BcRestoredApplicationContext { [pscustomobject]@{PlatformVersion='26.0.54981.0'} }
+      function Restore-DatabasesInBcContainer { $script:events.Add('sql') }
+      function Invoke-ScriptInBcContainer {
+        param($containerName,$ScriptBlock,[object[]]$ArgumentList)
+        foreach ($record in @(& $ScriptBlock @ArgumentList)) {
+          [Management.Automation.PSSerializer]::Deserialize([Management.Automation.PSSerializer]::Serialize($record))
+        }
+      }
+      function Get-NAVTenant {
+        $script:events.Add('tenant-readiness')
+        [pscustomobject]@{Id='default';State='Operational'}
+      }
+      function Get-Item {
+        [pscustomobject]@{FullName=[IO.Path]::GetTempPath();VersionInfo=@{FileVersion='26.0.54981.0'}}
+      }
+      function Test-Path { $true }
+      function Get-NAVApplication {
+        [CmdletBinding()]param($ServerInstance)
+        $script:events.Add('database')
+        ${failureStage === 'database' ? "Write-Error 'Your license has expired. PRIVATE backend password=secret'" : ''}
+        [pscustomobject]@{ApplicationVersion='26.18.55014.0'}
+      }
+      function Get-NAVAppInfo {
+        [CmdletBinding()]param($ServerInstance,$Tenant,$Path)
+        $query=if($Path){'media-packages'}else{'tenant-apps'}
+        $script:events.Add($query)
+        if ($query -eq '${failureStage}') { Write-Error 'Your license has expired. PRIVATE backend password=secret' }
+      }
+      function Publish-NAVApp { $script:events.Add('UNEXPECTED write') }
+      function Repair-BcContainerAdministratorAfterRestore { $script:events.Add('UNEXPECTED admin') }
+      $entries=@([pscustomobject]@{DatabaseRole='tenant';DatabaseName='default'})
+      $failure=$null
+      try {
+        Restore-BcContainerSqlBackupEntries -containerName target -bakFolder unused -backupEntries $entries -configuration ([pscustomobject]@{}) 6>$null
+      } catch {
+        $failure=$_.Exception
+      }
+      @{events=@($script:events);message=$failure.Message;stage=$(if($failure){$failure.Data['Stage']});expected=$(if($failure){$failure.Data['BcDevToolsetExpectedFailure']})} | ConvertTo-Json -Compress
+      if($failure){exit 1}
+    `;
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', windowsHide: true, timeout: 30000
+    });
+    assert.equal(result.status, 1, result.stderr + result.stdout);
+    assert.equal(result.stderr, '');
+    const value = JSON.parse(result.stdout.trim());
+    assert.equal(value.stage, 'application version discovery');
+    assert.equal(value.expected, true);
+    const stages = ['database', 'tenant-apps', 'media-packages'];
+    assert.deepEqual(value.events, ['sql', 'tenant-readiness', ...stages.slice(0, stages.indexOf(failureStage) + 1)]);
+    assert.match(value.message, expectedQuery);
+    assert.match(value.message, /Error code: -2146233087\./);
+    assert.match(value.message, /SQL restore returned/);
+    assert.match(value.message, /Inspect|Check/);
+    assert.match(value.message, /No automatic retry/);
+    assert.doesNotMatch(result.stdout, /expir|PRIVATE|password=secret|UNEXPECTED|Line\s*\|/i);
+  });
+}

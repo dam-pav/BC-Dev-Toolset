@@ -47,6 +47,91 @@ function run(root, script, extraEnv = {}) {
   return result.stdout.replace(/\r/g, '');
 }
 
+for (const suite of ['development', 'compatibility']) {
+  test(`AL tests render reviewed preparation failures and retain the ${suite} report`, t => {
+    const { root, write } = fixture(t);
+    const compatibility = suite === 'compatibility';
+    const operation = operations.find(candidate => candidate.id === (compatibility ? 'invokeCompatibilityTests' : 'invokeTests'));
+    write('operations/operations.json', JSON.stringify([operation]));
+    write('operations/Invoke-Tests.ps1', fs.readFileSync(resolveWithinRoot(repositoryRoot, 'operations/Invoke-Tests.ps1'), 'utf8')); // nosemgrep -- fixed source contained by repository root
+    if (compatibility) {
+      write(operation.script, fs.readFileSync(resolveWithinRoot(repositoryRoot, operation.script), 'utf8')); // nosemgrep -- fixture operation script is resolved within repository root
+    }
+    write('operations/BuildAllApps.ps1', `param([switch]$SkipOperationUI, [switch]$WarningsAsErrors)\nWrite-Host 'BUILD ATTEMPT'`);
+    write('common/BackupMgt.ps1', '');
+    write('common/PublishApps.ps1', '');
+    write('common/TestMgt.ps1', `
+      function Get-TestIsolationDisabledCodeunits {}
+      function Assert-TestIsolationCapabilities {}
+      function Get-BcWorkspaceBaselineApplicationVersion { '26.0.0.0' }
+      function Get-TestBuildWarningsAsErrors { $false }
+      function Request-TestExecutionContainerSelection {
+        param($Suite)
+        if ($Suite -ne '${suite}') { throw 'UNEXPECTED SUITE' }
+        $targets = foreach ($targetName in @('waiting'${compatibility ? ", 'second', 'passed'" : ''})) {
+          [pscustomobject]@{Configuration=@{name=$targetName;container=$targetName}; Platform='26.0.0.0'}
+        }
+        [pscustomobject]@{Targets=@($targets)}
+      }
+      function Initialize-TestExecutionContainer {
+        param($Selection)
+        $targetName = $Selection.Configuration.name
+        Write-Host "PREPARE ATTEMPT: $targetName"
+        if ($targetName -eq 'waiting') {
+          throw (New-BcExpectedFailure -Stage 'restored tenant readiness' -Message 'SQL restore returned. Default tenant still Mounting. Inspect BC tenant state and service events before retrying.')
+        }
+        if ($targetName -eq 'second') {
+          throw (New-BcExpectedFailure -Stage 'application version discovery' -Message 'Installed-app discovery failed. Check BC service events before retrying verification.')
+        }
+        [pscustomobject]@{bcDevToolsetActualPlatformVersion='26.18.55014.0';targetName=$targetName}
+      }
+      function Invoke-Tests {
+        param($settingsJSON)
+        Write-Host "TEST ATTEMPT: $($settingsJSON.targetName)"
+        [pscustomobject]@{total=1;passed=1;failed=0;skipped=0;durationSeconds=0.1;applicationCount=1;allPassed=$true}
+      }
+      function global:Write-Host {
+        param($Object,[ConsoleColor]$ForegroundColor)
+        if ($Object -eq '${operation.title} failed during restored tenant readiness.') {
+          if ($ForegroundColor -ne [ConsoleColor]::Red) { throw 'Expected red failure heading' }
+          [Console]::WriteLine('FAILURE HEADING COLOR: Red')
+        }
+        Microsoft.PowerShell.Utility\\Write-Host @PSBoundParameters
+      }
+    `);
+
+    const captureRoot = resolveWithinRoot(os.tmpdir(), 'bc-dev-toolset-mcp');
+    fs.mkdirSync(captureRoot, { recursive: true }); // nosemgrep -- fixed MCP report root contained by the OS temporary directory
+    const captureDirectory = authorizeRoot(fs.mkdtempSync(path.join(captureRoot, 'operation-messages-')), 'MCP report test fixture');
+    t.after(() => fs.rmSync(captureDirectory, { recursive: true, force: true })); // nosemgrep -- test-owned authorized root
+    const reportPath = resolveWithinRoot(captureDirectory, 'report.json');
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', './Invoke-BcDevToolsetOperation.ps1',
+      '-Operation', operation.id, '-NonInteractive'], {
+      cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30000,
+      env: { ...process.env, BCDEVTOOLSET_MCP_REPORT_PATH: reportPath, BCDEVTOOLSET_TEST_SUITE: '', BCDEVTOOLSET_TEST_CODEUNIT_IDS: '' }
+    });
+    assert.equal(result.status, 1, result.stderr || result.stdout);
+    assert.equal(result.stderr, '');
+    assert.match(result.stdout, /FAILURE HEADING COLOR: Red/);
+    assert.match(result.stdout, /SQL restore returned\. Default tenant still Mounting\. Inspect BC tenant state and service events before retrying/);
+    assert.match(result.stdout, /__BCDEVTOOLSET_STAGE__prepare::failed/);
+    assert.doesNotMatch(result.stdout, /TEST ATTEMPT: (waiting|second)|DONE|Exception:|At line:|Line\s*\|/);
+    assert.equal(result.stdout.split('BUILD ATTEMPT').length - 1, 1);
+    const report = JSON.parse(fs.readFileSync(reportPath, 'utf8')); // nosemgrep -- contained by test-owned report root
+    assert.equal(report.allPassed, false);
+    assert.equal(report.total, compatibility ? 1 : 0);
+    assert.match(report.targets[0].error, /Preparation:.*Default tenant still Mounting/);
+    if (compatibility) {
+      assert.match(result.stdout, /Installed-app discovery failed/);
+      assert.match(result.stdout, /TEST ATTEMPT: passed/);
+      assert.deepEqual(report.targets.map(target => [target.name, target.status]), [
+        ['waiting', 'failed'], ['second', 'failed'], ['passed', 'passed']
+      ]);
+      assert.match(report.targets[1].error, /Preparation:.*Installed-app discovery failed/);
+    }
+  });
+}
+
 for (const failure of ['throw', 'error']) {
   test(`container publishing renders a red failure heading and preserves failed status (${failure})`, t => {
     const { root, write } = fixture(t);
@@ -148,6 +233,7 @@ for (const mode of ['prepare-error', 'sql-throw', 'sql-error', 'start-error', 'v
       # This fixture covers legacy restore stage failures; modern discovery and
       # upgrade have their own full production-shaped fixtures below.
       function Get-BcRestoredApplicationContext { [pscustomobject]@{PlatformVersion='26.0.0.0'} }
+      function Get-BcRestoredReadyTenantIds { param($ContainerName,$TenantIds) $TenantIds }
       function global:Write-Host {
         param($Object,[ConsoleColor]$ForegroundColor)
         if ($Object -eq 'Restore SQL backup failed during ${stage}.') {
@@ -322,6 +408,7 @@ for (const mode of ['unsupported-helper', 'target-mismatch', 'already-active', '
       }
       function Get-BcContainerSqlBackupRestoreParameters { @{containerName='target';bakFile='database.bak'} }
       function Invoke-ScriptInBcContainer { Write-Host 'PREPARATION ONCE'; 'CRONUS' }
+      function Get-BcRestoredReadyTenantIds { param($ContainerName,$TenantIds) $TenantIds }
       function Repair-BcContainerAdministratorAfterRestore { ${success ? "Write-Host 'ADMIN ONCE'" : "throw 'UNEXPECTED ADMIN REPAIR'"} }
       function Invoke-BcContainerSystemApplicationUpgradeAfterRestore { ${success ? "Write-Host 'VERSION ONCE'" : "throw 'UNEXPECTED VERSION CHECK'"} }
       function global:docker { throw 'UNEXPECTED DOCKER ACCESS' }

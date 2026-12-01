@@ -112,14 +112,22 @@ tenant and application verification. License content is transported to an owned
 temporary file under `C:\Run\my`, which is removed in `finally`; cleanup failures
 also fail the operation and report how to reconcile the file and service state.
 
-An omitted `licenseFile` preserves the existing license behavior. A generic
-exception code does not establish a licensing cause. Modern discovery diagnostics
-identify the failed query stage and numeric status and direct inspection of the
-service, actual tenant mounts, administration tools and event diagnostics without
-inferring license expiration. Container-side discovery and license-import errors
-return bounded status records instead of exposing backend exception text. Failed
-import, restart or verification stops administrator repair and never retries SQL
-restoration.
+After the final service start or restart, restore checks the state of the selected
+tenants with `Get-NAVTenant`. It proceeds immediately when those states permit
+application discovery. A selected tenant reported as `Mounted` gets a targeted
+state refresh because the initial state can be stale after restart. Restore
+polls tenants that are still initializing or have yet to appear with a 60-second
+polling budget. An in-flight BC query can finish after that budget expires.
+A failed readiness check reports the last observed state when
+available and prevents application discovery and administrator repair.
+[Get-NAVTenant documentation](https://learn.microsoft.com/en-us/powershell/module/microsoft.businesscentral.management/get-navtenant?view=businesscentral-ps-26#-forcerefresh)
+
+When `licenseFile` is omitted, restore skips the license import. Application
+discovery errors identify the failed query stage and numeric status when
+available. Check the service, tenant mounts, administration tools and event log
+to diagnose the failure. Container-side discovery and license-import errors
+return bounded status records. Failed import, restart or verification stops
+administrator repair. The operation performs one SQL restore per target.
 
 BC27 removed the legacy `Set-NAVApplication -ApplicationVersion` parameter
 ([Microsoft cmdlet changes](https://learn.microsoft.com/en-us/powershell/business-central/cmdlets-changes?view=businesscentral-ps-27)).

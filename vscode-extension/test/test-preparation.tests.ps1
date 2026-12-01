@@ -33,7 +33,7 @@ if ($global:failPreparationBuild) { throw 'build failed' }
     }
     function Restore-TestContainerBackupIfExists {
         $global:preparationCalls.Add('restore')
-        if ($global:failPreparationRestore) { throw 'restore failed; inspect the target database before retrying' }
+        if ($global:failPreparationRestore) { throw (New-BcExpectedFailure -Stage 'restored tenant readiness' -Message 'Restore verification failed. Inspect the target database before retrying.') }
     }
     function Publish-Dependencies { $global:preparationCalls.Add('dependencies') }
     function Publish-Apps {
@@ -107,7 +107,11 @@ if ($global:failPreparationBuild) { throw 'build failed' }
         $global:preparationCalls.Clear()
         $caught = $false
         try { & $body } catch {
-            if ($_.Exception.Message -notmatch 'restore failed; inspect the target database before retrying') { throw }
+            if ($_.Exception.Message -notmatch 'Restore verification failed\. Inspect the target database before retrying') { throw }
+            if ($operationName -eq 'Invoke-Tests.ps1') {
+                Assert ($_.Exception.Data['BcDevToolsetExpectedFailure'] -eq $true -and
+                    $_.Exception.Data['Stage'] -eq 'restored tenant readiness') 'AL test operation must preserve the reviewed tenant readiness failure'
+            }
             $caught = $true
         }
         Assert $caught 'Restore failure and recovery guidance must propagate'
