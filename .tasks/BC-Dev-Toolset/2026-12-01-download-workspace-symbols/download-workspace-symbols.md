@@ -2,7 +2,7 @@
 
 ## Plan revision 2
 
-- Status: active. Current phase: approved for commit and push. The user approved revision 2 by replying “proceed” and explicitly approved the staged commit and push by replying “commit and push” after the final validation result.
+- Status: complete. The user approved revision 2 by replying “proceed” and explicitly approved the staged commit and push by replying “commit and push” after the final validation result.
 - Workspace: `C:/Projekti/DAM-PAV/BC-Dev-Toolset`. Base: `main` at `fe51b37`, tracking `origin/main`. Verified checked-out task branch: `download-workspace-symbols`. Intended push destination: `origin/download-workspace-symbols`.
 - Goal: add one Workspace operation to download the AL dependency symbols required by each app from the matching local Business Central container, available from VS Code and Codex MCP.
 - Deployment defaults: ship `operations/DownloadWorkspaceSymbols.ps1` in the bundled runtime, register the Workspace command, and default the MCP tool to enabled on fresh installs and upgrades when no explicit override exists. Preserve explicit tool settings. Run downloads only when invoked.
@@ -35,7 +35,8 @@
 - The user requested visible progress for the dependency being looked up. Display the package name, publisher, and minimum version before each direct or transitive container request, under the existing app and container heading. Preserve package deduplication, failure status, and suppression of helper backend output.
 - Launcher fixtures reproduced the lack of progress before requests. The repaired implementation shows a single line before each actual request and sanitizes display-only control characters. All 21 focused launcher and deployment tests passed. Independent production and test reviews and PowerShell syntax checks passed.
 - Full `npm run validate` on the staged progress candidate passed with 920 tests, zero failures, and two existing tests skipped because file symlinks are unavailable. Production and test sources matched the index before and after the run.
-- Next action: commit `Add per-container workspace symbol downloads`, push to `origin/download-workspace-symbols`, and independently review the complete pushed phase.
+- Committed `Add per-container workspace symbol downloads` as `7c8ffcc755f63636467a0b57ad37a64f0d3d9661`. Pushed to `origin/download-workspace-symbols` and verified the remote ref resolves to this commit.
+- Final independent production and test reviews passed with no open findings. The user approved committing and pushing the completion record and index update separately.
 
 ## Skill routing
 
