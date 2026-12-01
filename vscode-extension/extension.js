@@ -44,12 +44,13 @@ const mcpPromptSessionMaxAgeMs = 60 * 60 * 1000;
 const mcpPromptSessionMaxCount = 50;
 const mcpPromptSessionCleanupIntervalMs = 5 * 60 * 1000;
 // Increment when MCP tools or schemas change so VS Code refreshes its cached server definition.
-const mcpServerDefinitionRevision = 48;
+const mcpServerDefinitionRevision = 49;
 // Increment when bundled runtime content changes without an extension version bump.
-const runtimeToolsetRevision = 79;
+const runtimeToolsetRevision = 80;
 
 const operationsRequiringAlTool = new Set([
   'buildAllApps',
+  'downloadWorkspaceSymbols',
   'invokeTests',
   'invokePageScriptTests',
   'invokeCompatibilityTests',
@@ -72,6 +73,7 @@ const directOperationIds = [
   'disableCodexMcp',
   'clearAppArtifacts',
   'buildAllApps',
+  'downloadWorkspaceSymbols',
   'initializeBcData',
   'newDockerContainer',
   'ensureContainers',
@@ -1537,15 +1539,21 @@ function getToolsetPath() {
   return authorizeRoot(getDefaultToolsetPath(), 'BC Dev Toolset installation path');
 }
 
-function getValidatedBundledAlToolPath() {
-  const alExtension = vscode.extensions.getExtension('ms-dynamics-smb.al');
-  if (!alExtension) {
-    throw new Error('The Microsoft AL Language extension is required to run AL compilation operations.');
-  }
+function getValidatedBundledAlToolPath(operationId) {
+  try {
+    const alExtension = vscode.extensions.getExtension('ms-dynamics-smb.al');
+    if (!alExtension) {
+      throw new Error('The Microsoft AL Language extension is required to run AL compilation operations.');
+    }
 
-  const validatedAlToolPath = discoverAlTool(alExtension.extensionPath);
-  writeOutput(`AL extension ${alExtension.packageJSON.version}; ALTool: ${validatedAlToolPath}`);
-  return validatedAlToolPath;
+    const validatedAlToolPath = discoverAlTool(alExtension.extensionPath);
+    writeOutput(`AL extension ${alExtension.packageJSON.version}; ALTool: ${validatedAlToolPath}`);
+    return validatedAlToolPath;
+  } catch (error) {
+    // Let the symbol operation report the prerequisite failure through its normal launcher result.
+    if (operationId === 'downloadWorkspaceSymbols') return '';
+    throw error;
+  }
 }
 
 function getDevelopmentToolsetPath() {
@@ -2510,7 +2518,7 @@ function buildOperationTerminalCommand(operation, toolsetPath, options = {}) {
     ? ` -WorkspaceFile ${quotePowerShellArgument(workspaceFile)}`
     : '';
   const alToolArguments = operationsRequiringAlTool.has(operation.id)
-    ? ` -ValidatedAlToolPath ${quotePowerShellArgument(getValidatedBundledAlToolPath())}`
+    ? ` -ValidatedAlToolPath ${quotePowerShellArgument(getValidatedBundledAlToolPath(operation.id))}`
     : '';
 
   const operationCommand =

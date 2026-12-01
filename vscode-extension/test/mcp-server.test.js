@@ -230,6 +230,17 @@ test('generic terminal operations precheck authorized workspace folders before d
   assert.equal(requests[1].body.workspacePath, __dirname);
 });
 
+test('the default MCP symbol tool dispatches the workspace symbol operation', { timeout: 10000 }, async t => {
+  const { invoke, requests } = await createOperationBridgeFixture(t, (request, response, identity) => {
+    if (request.url === '/handshake') response.end(JSON.stringify(identity));
+    else response.end(JSON.stringify({ status: 'completed' }));
+  });
+  const result = await invoke({}, 'bc_dev_toolset_download_workspace_symbols');
+  assert.equal(result.isError, false);
+  assert.deepEqual(requests.map(request => request.route), ['/handshake', '/run-operation']);
+  assert.equal(requests[1].body.operationId, 'downloadWorkspaceSymbols');
+});
+
 test('AL test preflight reads the grouped catalog, and execute forwards only validated inputs', { timeout: 10000 }, async t => {
   const catalog = [{ appId: 'app', appName: 'Test app', codeunits: [{ id: 60992, name: 'Sales test' }] }];
   let catalogAvailable = true;

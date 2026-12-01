@@ -266,6 +266,10 @@ There are two scenarios for workspaces, in relation to repositories they handle.
 
 The *Build all apps in the workspace* operation compiles with the platform-specific ALTool bundled and signed with the required Microsoft AL Language extension. BC Dev Toolset does not discover or invoke the unsigned global `al` .NET tool. This keeps the compiler version aligned with the active AL extension and compatible with Windows Smart App Control.
 
+Run **Download Symbols for All Apps** to refresh AL dependency packages from the local container assigned to each app. The operation uses the Test Toolkit dependencies in `app.json` to select Test containers, including for apps without AL source files. Other apps use Dev containers. Each app uses its effective `al.packageCachePath` or its `.alpackages` folder by default. Apps that use different containers need separate caches. The selected containers must be running. Use **Check and start configured containers** if needed. If a required symbol is unavailable from the selected container, the operation fails and reports the affected app and dependency. The operation is available in the Workspace menu after deployment. Its MCP tool, `bc_dev_toolset_download_workspace_symbols`, is enabled by default and respects an explicit `false` setting.
+
+If a dependency was renamed, update its `publisher` or `name` in `app.json` to match the package published to the container. BcContainerHelper requests symbols by publisher and name.
+
 ---
 
 1. A workspace can contain one or more separate repositories, some of them containing apps of their own. The workspace definition is not included in any of them. It can include other otherwise independent folders, not necessarily containing apps. This is perfect for the developer that wants to use the toolset casually without involving it in any workflows.

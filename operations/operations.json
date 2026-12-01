@@ -80,6 +80,12 @@
     "category": "Workspace"
   },
   {
+    "id": "downloadWorkspaceSymbols",
+    "title": "Download Symbols for All Apps",
+    "script": "operations/DownloadWorkspaceSymbols.ps1",
+    "category": "Workspace"
+  },
+  {
     "id": "newDockerContainer",
     "title": "Create/Overwrite Docker container based on the workspace app.json application version",
     "script": "operations/NewDockerContainer.ps1",

@@ -26,6 +26,7 @@ When working with Business Central AL projects, use the **BC Dev Toolset** MCP s
 | **Prerequisites** | `bc_dev_toolset_update_power_shell` — Update Microsoft PowerShell |
 | **Runtime** | `bc_dev_toolset_create_runtime_package` — Create deployment runtime packages |
 | **Workspace** | `bc_dev_toolset_build_all_apps` — Compile workspace apps in dependency order with their configured package caches and assembly probing paths |
+| **Workspace** | `bc_dev_toolset_download_workspace_symbols` - Download each workspace app's AL dependency symbols from its configured container |
 | **Workspace** | `bc_dev_toolset_clear_app_artifacts` — Clear app and translation artifacts |
 | **Workspace** | `bc_dev_toolset_show_bc_container_helper_versions` — Show BcContainerHelper versions |
 | **Configuration** | `bc_dev_toolset_update_bc_license_container` — Update license files |

@@ -6,7 +6,7 @@ const test = require('node:test');
 const { authorizeRoot, resolveWithinRoot } = require('../path-security');
 const pkg = require('../package.json');
 
-test('activation registers every contributed operation command and dispatches credential setup and WinRM', async () => {
+test('activation registers every contributed operation command and dispatches credential setup, WinRM and symbol downloads', async () => {
   const extensionRoot = authorizeRoot(path.resolve(__dirname, '..'), 'Extension source root');
   const source = fs.readFileSync(resolveWithinRoot(extensionRoot, 'extension.js'), 'utf8'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename -- fixed filename is confined to the authorized extension source root
   const ids = source.match(/const directOperationIds = (\[[\s\S]*?\]);/)[1];
@@ -48,10 +48,10 @@ test('activation registers every contributed operation command and dispatches cr
     if (!contribution.command.startsWith('bcDevToolset.operation.')) continue;
     assert.equal(typeof commands.get(contribution.command), 'function', `${contribution.command} is contributed but unavailable`);
   }
-  for (const id of ['configureStoredCredentials', 'configureWinRm']) {
+  for (const id of ['configureStoredCredentials', 'configureWinRm', 'downloadWorkspaceSymbols']) {
     const command = `bcDevToolset.operation.${id}`;
     assert.ok(pkg.activationEvents.includes(`onCommand:${command}`));
     await commands.get(command)();
   }
-  assert.deepEqual(invoked, ['configureStoredCredentials', 'configureWinRm']);
+  assert.deepEqual(invoked, ['configureStoredCredentials', 'configureWinRm', 'downloadWorkspaceSymbols']);
 });
