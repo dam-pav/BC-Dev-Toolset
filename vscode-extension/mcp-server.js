@@ -735,6 +735,11 @@ function getOperationToolAliases(operationId) {
         'build AL projects with workspace package caches and assembly probing paths',
         'resolve DotNet assemblies while compiling AL apps'
       ];
+    case 'downloadWorkspaceSymbols':
+      return [
+        'download AL dependency symbols for all workspace apps from their respective containers',
+        'refresh workspace AL package caches from the configured Dev and Test containers'
+      ];
     case 'extractContainerAssemblies':
       return [
         'extract assembly probing paths from a Business Central container',

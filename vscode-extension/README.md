@@ -180,6 +180,7 @@ These commands are available under **Curated Skills** in **Show Operations List*
 | `Open Local Settings (JSON)` | Opens `.bcdevtoolset/settings.json` for the current workspace. |
 | `Clear App and translation artifacts` | Removes generated app and translation artifacts from the workspace. |
 | `Build all apps in the workspace` | Uses the platform-specific ALTool bundled and signed with the required Microsoft AL Language extension to compile each AL project in dependency order. The toolset does not discover or invoke the unsigned global `al` .NET tool. Every app builds against an isolated copy of its own package cache plus freshly built packages for its declared workspace dependencies, preserving project cache isolation. |
+| `Download Symbols for All Apps` | Downloads each workspace app's AL dependency symbols from its configured container. Test Toolkit dependencies in `app.json` determine which apps use a Test container. It writes to the first path in `al.packageCachePath`, or to the app's `.alpackages` folder by default. Apps that use different containers need separate caches. The MCP tool `bc_dev_toolset_download_workspace_symbols` is enabled by default and respects an explicit opt-out. |
 | `Update launch.json files in all apps in the workspace` | Refreshes launch configurations for all apps in the workspace. |
 
 ### Container

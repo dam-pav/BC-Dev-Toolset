@@ -139,6 +139,11 @@
           "default": false,
           "description": "Compile all workspace apps with their dependencies and AL settings."
         },
+        "bc_dev_toolset_download_workspace_symbols": {
+          "type": "boolean",
+          "default": true,
+          "description": "Download each workspace app's AL dependency symbols from its configured container."
+        },
         "bc_dev_toolset_new_docker_container": {
           "type": "boolean",
           "default": false,

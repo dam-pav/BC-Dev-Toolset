@@ -21,10 +21,12 @@ function request(settings, method, params) {
   return JSON.parse(result.stdout).result;
 }
 
-test('every tool has one switch and only the five startup tools default on', () => {
+const downloadSymbolsTool = 'bc_dev_toolset_download_workspace_symbols';
+
+test('every tool has one switch and only the six startup tools default on', () => {
   assert.deepEqual(Object.keys(toolDefaults).sort(), server.getAllTools().map(tool => tool.name).sort());
   assert.deepEqual(Object.keys(toolDefaults).filter(name => toolDefaults[name]).sort(), [
-    'bc_dev_toolset_answer_operation_prompt', 'bc_dev_toolset_ensure_containers', 'bc_dev_toolset_get_operation_status',
+    'bc_dev_toolset_answer_operation_prompt', downloadSymbolsTool, 'bc_dev_toolset_ensure_containers', 'bc_dev_toolset_get_operation_status',
     'bc_dev_toolset_get_workspace', 'bc_dev_toolset_invoke_tests'
   ]);
   const groups = require('../package.json').contributes.configuration;
@@ -35,13 +37,36 @@ test('every tool has one switch and only the five startup tools default on', () 
 
 test('protocol discovery uses defaults, explicit off, and individual opt-in including aliases', () => {
   assert.deepEqual(request({}, 'tools/list').tools.map(tool => tool.name).sort(), [
-    'bc_dev_toolset_answer_operation_prompt', 'bc_dev_toolset_ensure_containers', 'bc_dev_toolset_get_operation_status',
+    'bc_dev_toolset_answer_operation_prompt', downloadSymbolsTool, 'bc_dev_toolset_ensure_containers', 'bc_dev_toolset_get_operation_status',
     'bc_dev_toolset_get_workspace', 'bc_dev_toolset_invoke_tests'
   ]);
   const settings = Object.fromEntries(Object.keys(toolDefaults).map(name => [name, false]));
   assert.deepEqual(request(settings, 'tools/list').tools, []);
   settings.show_active_container_licenses = true;
   assert.deepEqual(request(settings, 'tools/list').tools.map(tool => tool.name), ['show_active_container_licenses']);
+});
+
+test('upgrading exposes symbol downloads by default and honors explicit opt-out', { timeout: 10000 }, async t => {
+  const legacySelection = { bc_dev_toolset_get_workspace: false, bc_dev_toolset_show_help: true };
+  const upgraded = readEffectiveToolSettings({ inspect: () => ({ workspaceValue: legacySelection }) });
+  assert.equal(upgraded[downloadSymbolsTool], true);
+  assert.equal(upgraded.bc_dev_toolset_get_workspace, false);
+
+  const bridge = await workspaceBridge(t, upgraded);
+  const firstStartup = await bridge.start()('tools/list');
+  assert.ok(firstStartup.result.tools.some(tool => tool.name === downloadSymbolsTool));
+
+  const disabled = readEffectiveToolSettings(
+    { inspect: () => ({ workspaceValue: legacySelection }) },
+    { [downloadSymbolsTool]: false }
+  );
+  bridge.setSettings(disabled);
+  const restartedServer = bridge.start();
+  const nextStartup = await restartedServer('tools/list');
+  assert.ok(!nextStartup.result.tools.some(tool => tool.name === downloadSymbolsTool));
+  const call = await restartedServer('tools/call', { name: downloadSymbolsTool });
+  assert.equal(call.result.isError, true);
+  assert.match(call.result.content[0].text, /disabled/);
 });
 
 test('disabled tools and generic bypasses are rejected before execution', () => {

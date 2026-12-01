@@ -94,6 +94,9 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($ValidatedAlToolPath)) {
         # The extension validated this fixed child path against the Microsoft AL Language extension root.
         $env:BCDEVTOOLSET_ALTOOL_PATH = [System.IO.Path]::GetFullPath($ValidatedAlToolPath)
+    } elseif ($PSBoundParameters.ContainsKey('ValidatedAlToolPath')) {
+        # An empty path represents a missing prerequisite and must clear any inherited value.
+        $env:BCDEVTOOLSET_ALTOOL_PATH = $null
     }
     $env:BCDEVTOOLSET_NON_INTERACTIVE = if ($NonInteractive) { 'true' } else { '' }
 
