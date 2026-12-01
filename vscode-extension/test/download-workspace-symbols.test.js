@@ -22,7 +22,9 @@ const defaultTargets = [
 ];
 
 function fixture(t, { targets = defaultTargets, sharedCache = false, linkedCache = false } = {}) {
-  const root = authorizeRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'bc-workspace-symbols-')), 'Test fixture');
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-workspace-symbols-'));
+  // Windows CI may give Node a short temp path while PowerShell records the canonical path.
+  const root = authorizeRoot(fs.realpathSync.native(ownedRoot), 'Test fixture'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename -- resolve only the directory this fixture just created
   t.after(() => fs.rmSync(root, { force: true, recursive: true })); // nosemgrep -- test owns this authorized root
   function write(relativePath, content) {
     const target = resolveWithinRoot(root, relativePath);
@@ -33,7 +35,9 @@ function fixture(t, { targets = defaultTargets, sharedCache = false, linkedCache
     return fs.readFileSync(resolveWithinRoot(root, relativePath), 'utf8'); // nosemgrep -- path is confined to the authorized test root
   }
   function exists(relativePath) {
-    return fs.existsSync(resolveWithinRoot(root, relativePath));
+    const containedPath = resolveWithinRoot(root, relativePath);
+    // The test owns this fixture root and resolveWithinRoot checks the exact path being probed.
+    return fs.existsSync(containedPath); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
   }
 
   write('fixture.code-workspace', { folders: workspaceFolders.map(folder => ({ path: folder })) });
@@ -128,7 +132,7 @@ exit $LASTEXITCODE
   function assertStagingCleaned(attempts) {
     for (const attempt of attempts) {
       const stagingFile = resolveWithinRoot(root, attempt.stagingPath);
-      assert.equal(fs.existsSync(path.dirname(stagingFile)), false, attempt.stagingPath);
+      assert.equal(exists(path.dirname(stagingFile)), false, attempt.stagingPath);
     }
   }
   return { run, read, write, exists, packages, assertStagingCleaned };

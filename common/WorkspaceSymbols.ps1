@@ -62,10 +62,10 @@ function Get-WorkspaceSymbolTarget {
         $candidates = @($targets | Where-Object { $_.Platform -gt $baseline })
     }
     if ($candidates.Count -ne 1) {
-        $matches = if ($candidates.Count) { 'The mapping is ambiguous.' } else { 'No matching target was found.' }
+        $selectionDetail = if ($candidates.Count) { 'The mapping is ambiguous.' } else { 'No matching target was found.' }
         $platformGuidance = if ($targetType -eq 'Test') { 'Keep one Test target at the app baseline.' } else { 'Keep one Dev target at the app baseline or a single newer Dev target.' }
         throw (New-BcExpectedFailure -Stage 'symbol target selection' -Message (
-            "App '$($Manifest.name)' needs one matching $targetType Container configuration. $matches " +
+            "App '$($Manifest.name)' needs one matching $targetType Container configuration. $selectionDetail " +
             "Check the targetType, container name and platform in BC Dev Toolset settings. $platformGuidance Symbol downloads and package cache writes were not started."))
     }
     $configuration = $candidates[0].Configuration
