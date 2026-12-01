@@ -43,31 +43,78 @@ function jsonResult(result, status = 0) {
   return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
 }
 
-function coreFixture(license, mode = 'success') {
+function coreFixture(license, mode = 'success', multitenant = false) {
+  const backup = multitenant
+    ? "@([pscustomobject]@{DatabaseRole='app'},[pscustomobject]@{DatabaseRole='tenant';DatabaseName='default'},[pscustomobject]@{DatabaseRole='tenant';DatabaseName='tenant'})"
+    : "@([pscustomobject]@{DatabaseRole='database'})";
+  const state = {
+    transition: "if ($script:tenantQueries -eq 1) {'Mounting'} else {'Operational'}",
+    'stale-mounted': "if ($ForceRefresh -or $script:tenantQueries -gt 1) {'Operational'} else {'Mounted'}",
+    'refresh-mounting': "if ($ForceRefresh) {'Mounting'} elseif ($script:tenantQueries -gt 1) {'Operational'} else {'Mounted'}"
+  }[mode] ?? quote(({
+    timeout: 'Mounting',
+    'mounted-timeout': 'Mounted',
+    'sync-pending': 'OperationalWithSyncPending',
+    'sync-failure': 'OperationalWithSyncFailure',
+    'unknown-state': 'PRIVATE state password=secret'
+  })[mode] ?? 'Operational');
   return `
     $bcContainerHelperConfig=@{usePwshForBc24=$true}
     $script:events=[Collections.Generic.List[string]]::new()
-    function Get-BcContainerSqlBackupRestoreParameters { @{containerName='selected';bakFile='unused.bak'} }
+    $script:tenantQueries=0
+    function Get-BcContainerSqlBackupRestoreParameters { @{containerName='selected';${multitenant ? "bakFolder='unused';tenant=@('default','tenant')" : "bakFile='unused.bak'"} } }
+    function Get-NAVTenant {
+      [CmdletBinding()]param($ServerInstance${mode === 'mounted-timeout' ? '' : ',$Tenant,[switch]$ForceRefresh'})
+      if ($ServerInstance -ne 'BC') { throw 'UNEXPECTED SERVICE INSTANCE' }
+      if ($ForceRefresh) {
+        if ($Tenant -ne 'default') { throw 'UNEXPECTED REFRESH TENANT' }
+        $script:events.Add('tenant-refresh:' + $Tenant)
+      } else {
+        $script:tenantQueries++
+        $script:events.Add('tenant-query')
+      }
+      ${mode === 'tenant-query-error' ? "Write-Error 'PRIVATE tenant backend password=secret'" : ''}
+      ${mode === 'tenant-appears' ? "if ($script:tenantQueries -eq 1) { return }" : ''}
+      $state = ${state}
+      [pscustomobject]@{Id='default';State=$state}
+    }
+    function Start-Sleep {
+      param($Milliseconds)
+      if ($Milliseconds -lt 1 -or $Milliseconds -gt 2000) { throw 'UNEXPECTED POLL INTERVAL' }
+      $script:events.Add('wait')
+    }
     function Invoke-ScriptInBcContainer {
-      param($containerName,$ScriptBlock,$ArgumentList)
+      [CmdletBinding()]param($containerName,$ScriptBlock,[object[]]$ArgumentList)
       if($containerName -ne 'selected'){throw 'UNEXPECTED TARGET'}
       if($ScriptBlock.ToString() -match 'DatabaseName'){$script:events.Add('prepare');return 'CRONUS'}
       if($ScriptBlock.ToString() -match 'Set-NAVServerInstance'){$script:events.Add('service-start');return}
-      if($ScriptBlock.ToString() -match 'Get-NAVTenant'){$script:events.Add('tenant-discovery');return 'default'}
+      if($ScriptBlock.ToString() -match 'Get-NAVTenant'){& $ScriptBlock @ArgumentList;return}
       throw 'UNEXPECTED CONTAINER SCRIPT'
     }
-    function Restore-DatabasesInBcContainer { $script:events.Add('sql') }
+    function Restore-DatabasesInBcContainer {
+      param($tenant)
+      ${multitenant ? "if (($tenant -join ',') -ne 'default,tenant') { throw 'UNEXPECTED BACKUP SET' }" : ''}
+      $script:events.Add('sql')
+    }
     function Invoke-BcRestoreLicenseImport {
       param($ContainerName,$ValidatedLicenseFile)
       if($ContainerName -ne 'selected' -or $ValidatedLicenseFile -ne ${quote(license)}){throw 'UNEXPECTED IMPORT PARAMETERS'}
       $script:events.Add('import-restart')
       ${mode === 'import-error' ? "throw (New-BcRestoreFailure -Stage 'restore license import' -State 'SQL restore returned; license import may have partially completed. Inspect the license and service before retrying verification.' -Detail 'Configured license import failed.')" : ''}
     }
-    function Invoke-BcContainerSystemApplicationUpgradeAfterRestore { $script:events.Add('versions') }
-    function Repair-BcContainerAdministratorAfterRestore { $script:events.Add('admin') }
+    function Invoke-BcContainerSystemApplicationUpgradeAfterRestore {
+      param($tenantIds)
+      if (($tenantIds -join ',') -ne 'default') { throw 'UNEXPECTED VERSION TENANT' }
+      $script:events.Add('versions')
+    }
+    function Repair-BcContainerAdministratorAfterRestore {
+      param($tenants)
+      if (($tenants -join ',') -ne 'default') { throw 'UNEXPECTED ADMIN TENANT' }
+      $script:events.Add('admin')
+    }
     $failure=$null
     try {
-      Restore-BcContainerSqlBackupEntries -containerName selected -bakFolder unused -backupEntries @([pscustomobject]@{DatabaseRole='database'}) -configuration ([pscustomobject]@{}) -settingsJSON @{licenseFile=${quote(license)}}
+      Restore-BcContainerSqlBackupEntries -containerName selected -bakFolder unused -backupEntries ${backup} -configuration ([pscustomobject]@{}) -settingsJSON @{licenseFile=${quote(license)}}
     } catch { $failure=$_.Exception }
     @{events=@($script:events);message=$failure.Message;stage=$failure.Data['Stage'];expected=$failure.Data['BcDevToolsetExpectedFailure'];runtime=$bcContainerHelperConfig.usePwshForBc24}|ConvertTo-Json -Compress
     if($failure){exit 1}
@@ -78,20 +125,52 @@ function coreFixture(license, mode = 'success') {
 test('configured license is imported once after SQL and before application/user verification', t => {
   const f = fixture(t);
   const value = jsonResult(run(coreFixture(f.license), f.root));
-  assert.deepEqual(value.events, ['prepare', 'sql', 'service-start', 'import-restart', 'versions', 'admin']);
+  assert.deepEqual(value.events, ['prepare', 'sql', 'service-start', 'import-restart', 'tenant-query', 'versions', 'admin']);
   assert.equal(value.runtime, true);
   assert.equal(value.message, null);
 });
 
-test('multitenant license import precedes mounted-tenant discovery and application verification', t => {
-  const f = fixture(t);
-  const body = coreFixture(f.license)
-    .replace("@{containerName='selected';bakFile='unused.bak'}", "@{containerName='selected';bakFolder='unused'}")
-    .replace("@([pscustomobject]@{DatabaseRole='database'})", "@([pscustomobject]@{DatabaseRole='app'},[pscustomobject]@{DatabaseRole='tenant';DatabaseName='default'})");
-  const value = jsonResult(run(body, f.root));
-  assert.deepEqual(value.events, ['sql', 'import-restart', 'tenant-discovery', 'versions', 'admin']);
-  assert.equal(value.runtime, true);
-});
+for (const [mode, checks] of [
+  ['transition', ['tenant-query', 'wait', 'tenant-query']],
+  ['tenant-appears', ['tenant-query', 'wait', 'tenant-query']],
+  ['stale-mounted', ['tenant-query', 'tenant-refresh:default']],
+  ['refresh-mounting', ['tenant-query', 'tenant-refresh:default', 'wait', 'tenant-query']],
+  ['sync-pending', ['tenant-query']]
+]) {
+  test(`multitenant restore confirms tenant readiness after license restart (${mode})`, t => {
+    const f = fixture(t);
+    const value = jsonResult(run(coreFixture(f.license, mode, true), f.root));
+    assert.deepEqual(value.events, ['sql', 'import-restart', ...checks, 'versions', 'admin']);
+    assert.equal(value.runtime, true);
+  });
+}
+
+for (const mode of ['timeout', 'mounted-timeout', 'sync-failure', 'tenant-query-error', 'unknown-state']) {
+  test(`failed post-restore tenant readiness stops verification and keeps SQL outcome (${mode})`, t => {
+    const f = fixture(t);
+    const result = run(coreFixture(f.license, mode), f.root);
+    const value = jsonResult(result, 1);
+    assert.equal(value.expected, true);
+    assert.equal(value.stage, 'restored tenant readiness');
+    assert.equal(value.runtime, true);
+    const checks = mode.endsWith('timeout')
+      ? ['tenant-query', ...Array.from({ length: 30 }, () => ['wait', 'tenant-query']).flat()]
+      : ['tenant-query'];
+    assert.deepEqual(value.events, ['prepare', 'sql', 'service-start', 'import-restart', ...checks]);
+    assert.match(value.message, /SQL restore returned/);
+    assert.match(value.message, /Inspect|Check/);
+    assert.match(value.message, /No automatic retry/);
+    if (mode === 'timeout') assert.match(value.message, /default \(Mounting\)/);
+    if (mode === 'mounted-timeout') assert.match(value.message, /default \(Mounted\)/);
+    if (mode === 'sync-failure') assert.match(value.message, /default \(OperationalWithSyncFailure\)/);
+    if (mode === 'unknown-state') assert.match(value.message, /default \(Unknown\)/);
+    if (mode === 'tenant-query-error') {
+      assert.match(value.message, /Get-NAVTenant/);
+      assert.match(value.message, /Error code: -?\d+/);
+    }
+    assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE|password=secret|UNEXPECTED|Exception:|Line\s*\|/);
+  });
+}
 
 test('license import failure stops verification, preserves failure and resets runtime', t => {
   const f = fixture(t);
@@ -151,11 +230,11 @@ test('absent and blank workspace licenses preserve restore without any import', 
   const f = fixture(t);
   for (const license of ['', '   ']) {
     const value = jsonResult(run(coreFixture(license), f.root));
-    assert.deepEqual(value.events, ['prepare', 'sql', 'service-start', 'versions', 'admin']);
+    assert.deepEqual(value.events, ['prepare', 'sql', 'service-start', 'tenant-query', 'versions', 'admin']);
     assert.equal(value.runtime, true);
   }
   const omittedSettings = coreFixture('').replace(" -settingsJSON @{licenseFile=''}", '');
-  assert.deepEqual(jsonResult(run(omittedSettings, f.root)).events, ['prepare', 'sql', 'service-start', 'versions', 'admin']);
+  assert.deepEqual(jsonResult(run(omittedSettings, f.root)).events, ['prepare', 'sql', 'service-start', 'tenant-query', 'versions', 'admin']);
 });
 
 test('unavailable or unsafe configured license fails before preparation and SQL', t => {

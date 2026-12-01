@@ -83,6 +83,7 @@ try {
 
 $targetResults = @()
 $targetReports = @()
+$preparationFailure = $null
 $selectionFailure = $null
 foreach ($selection in @($testContainerSelection.Targets)) {
     $targetResult = [PSCustomObject]@{
@@ -104,6 +105,9 @@ foreach ($selection in @($testContainerSelection.Targets)) {
         Write-McpStageMarker -Stage prepare -Status succeeded
     } catch {
         $targetResult.error = "Preparation: $($_.Exception.Message)"
+        if ($null -eq $preparationFailure -and $_.Exception.Data['BcDevToolsetExpectedFailure'] -eq $true) {
+            $preparationFailure = $_.Exception
+        }
         Write-McpStageMarker -Stage prepare -Status failed
         $targetResults += $targetResult
         continue
@@ -150,6 +154,7 @@ foreach ($target in $targetResults) {
     Write-Host "Compatibility target '$($target.name)' (configured $($target.targetPlatform), actual $($target.actualApplicationVersion)): $($target.status). $($target.error)" -ForegroundColor $(if ($target.status -eq 'passed') { 'Green' } else { 'Red' })
 }
 Write-Host "Test summary: $($testReport.total) total, $($testReport.passed) passed, $($testReport.failed) failed, $($testReport.skipped) skipped ($($testReport.durationSeconds) seconds)." -ForegroundColor $(if ($testReport.allPassed) { 'Green' } else { 'Red' })
+if ($null -ne $preparationFailure) { throw $preparationFailure }
 if (-not $testReport.allPassed) {
     $targetErrors = @($targetResults | Where-Object { -not [string]::IsNullOrWhiteSpace($_.error) } | ForEach-Object { "$($_.name): $($_.error)" }) -join '; '
     throw "One or more $($suite.ToLowerInvariant()) test targets failed. Review per-target outcomes above. $targetErrors"

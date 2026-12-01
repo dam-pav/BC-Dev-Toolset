@@ -585,6 +585,7 @@ function Invoke-BcLegacySystemApplicationUpgradeAfterRestore {
             $state = Invoke-ScriptInBcContainer -containerName $containerName -ScriptBlock {
                 Param ($restoredTenantId)
                 $ErrorActionPreference = 'Stop'
+                $failureStep = 'platform'
                 try {
                 $serverInstance = "BC"
                 $tenant = $restoredTenantId
@@ -598,9 +599,11 @@ function Invoke-BcLegacySystemApplicationUpgradeAfterRestore {
                 $platformVersion = (Get-Item (Join-Path $serviceFolder "Microsoft.Dynamics.Nav.Server.exe")).VersionInfo.FileVersion
                 $databaseVersion = ''
                 if (([Version]$platformVersion).Major -lt 27) {
+                    $failureStep = 'database-application'
                     $databaseVersion = (Get-NAVApplication -ServerInstance $serverInstance -ErrorAction Stop).ApplicationVersion
                 }
-                $tenantApps = @(Get-NAVAppInfo -ServerInstance $serverInstance -Tenant $tenant)
+                $failureStep = 'tenant-apps'
+                $tenantApps = @(Get-NAVAppInfo -ServerInstance $serverInstance -Tenant $tenant -ErrorAction Stop)
                 $installedApps = @($packageDefinitions | ForEach-Object {
                     $appName = $_.Name
                     $app = @($tenantApps |
@@ -612,9 +615,10 @@ function Invoke-BcLegacySystemApplicationUpgradeAfterRestore {
                         [PSCustomObject]@{ Name = $appName; Version = [string]$installation.Version }
                     }
                 })
+                $failureStep = 'media-packages'
                 $packageApps = @($packageDefinitions | ForEach-Object {
                     if (Test-Path -LiteralPath $_.Path -PathType Leaf) {
-                        $app = Get-NAVAppInfo -Path $_.Path
+                        $app = Get-NAVAppInfo -Path $_.Path -ErrorAction Stop
                         [PSCustomObject]@{ Name = [string]$app.Name; Version = [string]$app.Version; Path = $_.Path }
                     }
                 })
@@ -628,20 +632,28 @@ function Invoke-BcLegacySystemApplicationUpgradeAfterRestore {
                 } catch {
                     # Return bounded structured status so the helper does not print
                     # backend exception bodies, source decoration or event payloads.
-                    [pscustomobject]@{ BcRestoreDiscoveryFailure = $true; ErrorCode = $_.Exception.HResult; TypeLoadFailure = $_.Exception -is [TypeLoadException] }
+                    [pscustomobject]@{ BcRestoreDiscoveryFailure = $true; FailureStep = $failureStep; ErrorCode = $_.Exception.HResult; TypeLoadFailure = $_.Exception -is [TypeLoadException] }
                 }
             } -ArgumentList $tenantId -ErrorAction Stop
             if ($state.BcRestoreDiscoveryFailure -eq $true) {
+                $query = switch -CaseSensitive ([string]$state.FailureStep) {
+                    'platform' { 'Reading the BC service executable version failed.' }
+                    'database-application' { 'Get-NAVApplication failed while reading the restored database application version.' }
+                    'tenant-apps' { 'Get-NAVAppInfo failed while reading the restored tenant apps.' }
+                    'media-packages' { 'Get-NAVAppInfo failed while reading the container media packages.' }
+                    default { 'The discovery query that failed could not be identified.' }
+                }
                 $numericCode = 0
                 $codeDetail = if ([int]::TryParse([string]$state.ErrorCode, [ref]$numericCode)) { " Error code: $numericCode." } else { '' }
-                $typeDetail = if ($state.TypeLoadFailure -eq $true) { ' The container administration module could not load a required .NET type. Check its assembly dependencies and PowerShell runtime compatibility.' } else { '' }
-                throw (New-BcRestoreFailure -Stage 'application version discovery' -State 'SQL restore returned, but application versions and administrator access have not been verified.' -Detail "Application version discovery failed; the underlying cause has not been established from safe structured diagnostics.$codeDetail$typeDetail Check whether the restored database license has expired; install a valid license and restart the BC service before retrying verification. Configure workspace licenseFile to apply the license during future restores.")
+                $causeDetail = if ($state.TypeLoadFailure -eq $true) { ' The container administration module could not load a required .NET type. Check its assembly dependencies and PowerShell runtime compatibility.' }
+                else { ' The underlying cause is unknown.' }
+                throw (New-BcRestoreFailure -Stage 'application version discovery' -State 'SQL restore returned, but application versions and administrator access have not been verified.' -Detail "$query$codeDetail$causeDetail Inspect the BC service, tenant mounts and server event log for this query before retrying verification.")
             }
         }
         catch {
             if ($_.Exception.Data['BcDevToolsetExpectedFailure']) { throw }
             $typeDetail = if ($_.Exception -is [TypeLoadException]) { ' The container administration module could not load a required .NET type. Check its assembly dependencies and PowerShell runtime compatibility.' } else { '' }
-            throw (New-BcRestoreFailure -Stage 'application version discovery' -State 'SQL restore returned, but application versions and administrator access have not been verified.' -Cause $_.Exception -Detail "Application version discovery could not be completed.$typeDetail Check whether the restored database license has expired; install a valid license and restart the BC service before retrying verification. Configure workspace licenseFile to apply the license during future restores.")
+            throw (New-BcRestoreFailure -Stage 'application version discovery' -State 'SQL restore returned, but application versions and administrator access have not been verified.' -Cause $_.Exception -Detail "The application discovery query could not run in the container.$typeDetail Inspect the BC service, tenant mounts and server event log before retrying verification.")
         }
 
         $parsedPlatform = $null
@@ -993,6 +1005,117 @@ function Restore-BcContainerSqlBackupEntries {
     }
 }
 
+function Get-BcRestoredReadyTenantIds {
+    param([Parameter(Mandatory)][string] $ContainerName,
+        [Parameter(Mandatory)][string[]] $TenantIds)
+
+    $stage = 'restored tenant readiness'
+    $state = 'SQL restore returned; application discovery, administrator repair and test execution have not started.'
+    $guidance = 'Inspect Get-NAVTenant and the Business Central server event log for the restored tenants. Resolve any mount or service problem before retrying verification.'
+    $readyStates = @('Operational', 'OperationalWithSyncPending')
+    $waitingStates = @('Mounting', 'Mounted', 'NotMounted')
+    $blockedStates = @('Dismounted', 'Failed', 'OperationalWithSyncFailure', 'Unknown')
+    $timeoutSeconds = 60
+    try {
+        $result = Invoke-ScriptInBcContainer -containerName $ContainerName -ScriptBlock {
+            param([string[]] $selectedIds, [string[]] $readyStates, [string[]] $waitingStates,
+                [string[]] $blockedStates, [int] $timeoutSeconds)
+            $ErrorActionPreference = 'Stop'
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $timeoutMs = $timeoutSeconds * 1000
+            $pollIntervalMs = 2000
+            $maxPolls = 1 + [int]($timeoutMs / $pollIntervalMs)
+            $templateSeen = $false
+            $supportsStateRefresh = $null
+            try {
+                for ($poll = 1; $poll -le $maxPolls; $poll++) {
+                    $mountedTenants = @(Get-NAVTenant -ServerInstance BC -ErrorAction Stop -WarningAction Ignore)
+                    $states = @(foreach ($tenantId in $selectedIds) {
+                        $tenant = $mountedTenants | Where-Object Id -eq $tenantId | Select-Object -First 1
+                        # The helper also restores an unmounted template database as tenant.bak.
+                        if ($tenantId -eq 'tenant' -and $null -ne $tenant) { $templateSeen = $true }
+                        # After restart the service can report Mounted for an operational tenant
+                        # until it refreshes that tenant's state from the database.
+                        if ($tenant.State -eq 'Mounted' -and $timer.ElapsedMilliseconds -lt $timeoutMs) {
+                            if ($null -eq $supportsStateRefresh) {
+                                $command = Get-Command Get-NAVTenant -ErrorAction Stop
+                                $supportsStateRefresh = $command.Parameters.Keys -contains 'ForceRefresh'
+                            }
+                            if ($supportsStateRefresh) {
+                                $tenant = Get-NAVTenant -ServerInstance BC -Tenant $tenantId -ForceRefresh -ErrorAction Stop -WarningAction Ignore |
+                                    Where-Object Id -eq $tenantId | Select-Object -First 1
+                            }
+                        }
+                        if ($null -eq $tenant) {
+                            if ($tenantId -eq 'tenant' -and -not $templateSeen -and $selectedIds.Count -gt 1) { 'TemplateNotMounted' }
+                            else { 'NotMounted' }
+                        } elseif ([string]$tenant.State -in ($readyStates + $waitingStates + $blockedStates)) {
+                            [string]$tenant.State
+                        } else { 'Unknown' }
+                    })
+
+                    if (@($states | Where-Object { $_ -in $blockedStates }).Count -gt 0) {
+                        return [pscustomobject]@{ Status = 'Blocked'; States = $states; ErrorCode = $null }
+                    }
+                    if (@($states | Where-Object { $_ -in $waitingStates }).Count -eq 0) {
+                        return [pscustomobject]@{ Status = 'Ready'; States = $states; ErrorCode = $null }
+                    }
+                    $remainingMs = $timeoutMs - $timer.ElapsedMilliseconds
+                    if ($poll -eq $maxPolls -or $remainingMs -le 0) {
+                        return [pscustomobject]@{ Status = 'TimedOut'; States = $states; ErrorCode = $null }
+                    }
+                    Start-Sleep -Milliseconds ([Math]::Min($remainingMs, $pollIntervalMs))
+                }
+            } catch {
+                return [pscustomobject]@{ Status = 'QueryFailed'; States = @(); ErrorCode = $_.Exception.HResult }
+            }
+        } -ArgumentList @($TenantIds, $readyStates, $waitingStates, $blockedStates, $timeoutSeconds) -ErrorAction Stop
+    } catch {
+        throw (New-BcRestoreFailure -Stage $stage -State $state -Cause $_.Exception -Detail "The tenant readiness check could not run in the container. $guidance")
+    }
+
+    $hasResult = @($result).Count -eq 1 -and $result.Status -is [string]
+    if ($hasResult -and $result.Status -ceq 'QueryFailed') {
+        $code = 0
+        $codeDetail = if ([int]::TryParse([string]$result.ErrorCode, [ref]$code)) { " Error code: $code." } else { '' }
+        throw (New-BcRestoreFailure -Stage $stage -State $state -Detail "The Get-NAVTenant readiness query failed; the underlying cause is unknown.$codeDetail $guidance")
+    }
+
+    $states = @($result.States)
+    $validResult = $hasResult -and $result.Status -cin @('Ready', 'Blocked', 'TimedOut') -and $states.Count -eq $TenantIds.Count
+    $selectedIds = @()
+    $observations = @()
+    if ($validResult) {
+        for ($index = 0; $index -lt $TenantIds.Count; $index++) {
+            $tenantId = $TenantIds[$index]
+            $tenantState = $states[$index]
+            if ($tenantState -isnot [string]) {
+                $validResult = $false
+                break
+            }
+            if ($tenantState -ceq 'TemplateNotMounted' -and $tenantId -eq 'tenant') { continue }
+            if ($tenantState -notin ($readyStates + $waitingStates + $blockedStates)) {
+                $validResult = $false
+                break
+            }
+            $displayId = if ($tenantId -match '^[\p{L}\p{N}_. -]{1,80}\z') { $tenantId } else { '[tenant ID omitted]' }
+            $observations += "$displayId ($tenantState)"
+            if ($tenantState -in $readyStates) { $selectedIds += $tenantId }
+        }
+    }
+    if ($validResult -and $result.Status -ceq 'Ready' -and $selectedIds.Count -gt 0 -and $selectedIds.Count -eq $observations.Count) {
+        return $selectedIds
+    }
+
+    $detail = 'The container did not return a valid tenant readiness result.'
+    if ($validResult -and $result.Status -cin @('Blocked', 'TimedOut')) {
+        $detail = if ($result.Status -ceq 'TimedOut') { "Restored tenants did not become ready within $timeoutSeconds seconds." }
+        else { 'A restored tenant reported a state that does not support application discovery.' }
+        $detail += " Last observed states: $($observations -join ', ')."
+    }
+    throw (New-BcRestoreFailure -Stage $stage -State $state -Detail "$detail $guidance")
+}
+
 function Invoke-BcContainerSqlBackupRestoreCore {
     Param (
         [Parameter(Mandatory=$true)]
@@ -1057,29 +1180,9 @@ function Invoke-BcContainerSqlBackupRestoreCore {
         Invoke-BcRestoreLicenseImport -ContainerName $containerName -ValidatedLicenseFile $validatedLicenseFile
     }
 
-    $stage = 'restored tenant verification'
-    $tenants = @($backupEntries | Where-Object DatabaseRole -eq "tenant" | Select-Object -ExpandProperty DatabaseName)
+    $tenants = @($backupEntries | Where-Object DatabaseRole -eq "tenant" | Select-Object -ExpandProperty DatabaseName -Unique)
     if ($tenants.Count -eq 0) { $tenants = @("default") }
-    else {
-        try {
-            $mountedTenantIds = @(Invoke-ScriptInBcContainer -containerName $containerName -ScriptBlock {
-                $ErrorActionPreference = "Stop"
-                Get-NAVTenant -ServerInstance BC -ErrorAction Stop | Select-Object -ExpandProperty Id
-            } -ErrorAction Stop)
-        } catch {
-            throw (New-BcRestoreFailure -Stage $stage -State $state -Cause $_.Exception)
-        }
-        # BcContainerHelper also backs up the unmounted template database as tenant.bak.
-        # Restore it, but only repair its users if a tenant with that ID actually exists.
-        $tenants = @($tenants | Where-Object { $_ -ne "tenant" -or $_ -in $mountedTenantIds })
-        $missingTenants = @($tenants | Where-Object { $_ -notin $mountedTenantIds })
-        if ($missingTenants.Count -gt 0) {
-            throw (New-BcRestoreFailure -Stage $stage -State $state -Detail "Database restore completed, but restored tenants are not mounted in container '$containerName': $($missingTenants -join ', '). Check tenant mounting before repairing administrator access.")
-        }
-        if ($tenants.Count -eq 0) {
-            throw (New-BcRestoreFailure -Stage $stage -State $state -Detail "Database restore completed, but no restored tenants are mounted in container '$containerName'. Check tenant mounting before repairing administrator access.")
-        }
-    }
+    $tenants = @(Get-BcRestoredReadyTenantIds -ContainerName $containerName -TenantIds $tenants)
     Invoke-BcContainerSystemApplicationUpgradeAfterRestore -containerName $containerName -tenantIds $tenants
     Repair-BcContainerAdministratorAfterRestore -configuration $configuration -tenants $tenants
 }
