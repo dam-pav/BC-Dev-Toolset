@@ -9,15 +9,16 @@ Also, many developers still find using local containers cumbersome and find all 
 The things that the toolset will enable you to do once it is set up:
 
 * Creating exactly the containers your development needs based on what the apps are.
-* Backup and restore of container-compatible SQL backup sets. Create/Overwrite Docker container uses an existing backup set when `autoRestoreBackup` is enabled.
-* Managing the BC service parameters
-* Executing tests, both "classic" and Page Scripting.
+* Backup and restore of container-compatible SQL backup sets.
+* Managing the BC service parameters.
 * Handling of multi-app workspaces in Visual Studio Code.
 * Management of environment references.
 * Batch setup for *launch.json*.
+* Batch downloading of symbols
+* Executing tests, both "classic" and Page Scripting. Local CI, embedded into your development cycle.
 * Batch creation of runtime packages.
-* Batch deployment to environments both local and remote.
 * Batch deployment of dependency apps into containers.
+* Deployment to environments both local and remote.
 
 ## Introduction
 
@@ -48,89 +49,6 @@ Initialization prepares two local Container configurations in `.bcdevtoolset/set
 Installing BC Dev Toolset also installs the official **Microsoft AL Language** extension automatically. It is a required VS Code extension dependency and supplies the platform-specific, signed ALTool used by the build and AL test operations.
 
 Your development environment for your current workspace is ready and you can start with creating your container, managing your workspace etc.
-
-## Running the Toolset operations
-
-### Command Palette
-
-All the operations are available through the VS Code Command Palette. You can type them out directly or you can use the ***BC Dev Toolset: Show Operations List*** that will let you select any of the operations from a drop-down menu.
-
-Run ***BC Dev Toolset: Show Help*** to open this README in VS Code's rendered Markdown preview.
-
-### MCP server
-
-The extension contributes an MCP server named `BC Dev Toolset Operations` in VS Code. MCP-aware agents can use it to run BC Dev Toolset operations for the current AL workspace, such as creating containers, publishing apps, invoking tests, or showing active licenses. Agents can call `bc_dev_toolset_show_help` or read `bcdevtoolset://help/readme` to use this README when helping you explore, configure, or troubleshoot the toolset.
-
-PowerShell-backed operations still run in the visible `BC Dev Toolset: <PowerShell executable>` terminal. This lets you follow long-running work, such as creating a container or downloading artifacts, while the agent waits for the operation result.
-
-The AL test MCP operation returns a compiled report instead of replaying every successful prerequisite step. It includes build, container-preparation, and test stage status; successful prerequisite stages are reduced to their status. A failed build reports the first 20 recognized AL compiler errors while omitting compiler warnings and informational entries; if compiler errors cannot be recognized safely, the complete captured build diagnostics are returned. Other failed stages include their captured diagnostics. Successful test runs return totals, while failed runs return up to 20 individual test failure details. The full operation remains visible in the terminal.
-
-Some operations require confirmation before they start. If an operation asks a supported question while running, the visible terminal shows the question and the operation pauses. The agent may answer low-risk operational questions when it has enough context, but sensitive prompts and destructive user decisions still require you to choose. Operations started from the Command Palette keep the normal terminal behavior and can always be answered directly in the terminal.
-
-For a non-sensitive MCP prompt marked `agentAllowed: false`, give your explicit decision in chat; the agent relays it with `bc_dev_toolset_answer_operation_prompt`. While the terminal displays “Waiting for MCP agent/user answer...”, it is waiting for that tool response, not keyboard input. Sensitive prompts continue to use the terminal.
-
-MCP operations with declared inputs use a non-mutating preflight call first: omit `execute: true` to receive all relevant questions, including conditional questions, then call the same tool with `execute: true` and the named answers. Test targets resolve from the workspace baseline and configured platform, identically for humans and agents. MCP operation tools also accept a `promptAnswers` object keyed by prompt ID for conditional prompts. Calling the same operation with answers while it is waiting resumes the existing session and retains all supplied answers for later prompts; it does not restart the operation. Sensitive decisions remain in the visible terminal.
-
-You do not need to know the MCP tool names for normal use. Ask the agent for the BC Dev Toolset action you want, and the MCP server exposes focused operation tools for the agent to choose from.
-
-#### MCP tool switches
-
-All extension settings use the `bcDevToolset` prefix. On startup, the extension automatically renames `dam-pav.bcdevtoolset` and `dam-pav.bcDevToolset` entries in the current user profile, open workspace, and workspace-folder settings. Entire values, including unknown properties and arrays, are preserved. A notification reports completed migration; no confirmation is requested. Entries whose destination already exists are left intact and reported for review. Unsaved or invalid settings files are left unchanged and retried on a later startup.
-
-Workspace and User MCP tool selections are stored inside the `bcDevToolset` object under `mcpTools`. Run **BC Dev Toolset: Configure MCP Tools**, choose **Local**, **Workspace**, or **User**, and select the tools to expose. Saving writes an explicit boolean for every known tool at that scope, even when it matches the inherited value, and preserves unrelated settings. JSON settings also provide completion for all tool names.
-
-Local selections are stored in the top-level `mcpTools` object in `.bcdevtoolset/settings.json` (or the workspace-relative `bcDevToolset.localSettingsPath`). Local values override workspace values, then user values, per tool. In manually edited settings, omitted switches inherit the next level; the picker writes a complete selection so each scope retains its own decision. Restart the MCP server/client after editing local selections.
-
-Get Workspace, Get Operation Status, Answer Operation Prompt, Invoke AL Tests, and Check and start configured containers default to on for a fresh installation. All other MCP tools default to off. Each explicitly configured true or false value overrides less granular scopes per tool: Local, then Workspace, then User. Unset values inherit from the next scope. In a multi-root workspace, save Workspace settings in the `.code-workspace` file. Native per-setting Preferences checkboxes are no longer contributed, because they write separate dotted keys.
-
-**Check and start configured containers** (`ensureContainers`, MCP tool `bc_dev_toolset_ensure_containers`) checks the distinct container names in effective settings, including `.bcdevtoolset/settings.json`, for configurations whose `serverType` is `Container`. Its MCP switch is enabled by default on deployment so agents can recover workspace containers; an explicit `false` in Local, Workspace, or User settings remains respected. The operation starts created or stopped containers, restarts running unhealthy containers once, and leaves healthy containers running. Containers already starting or restarting are allowed to finish. It waits up to 120 seconds per container for a running state and, when a Docker health check exists, healthy status. Running containers without a health check are reported ready based on their running state. Each result includes the action and final status; failures do not prevent checks of the remaining configured containers, but make the operation fail overall. Missing containers are reported and must be created separately. Paused, dead, or removing containers require manual recovery. Docker must already be available in Windows-container mode. This operation never creates or replaces containers and does not require BC credentials. Container-dependent operations run the same readiness check automatically before using existing configured containers; they continue to skip missing containers where they did before. AL test tool and page script tests run it for the selected container after creating that container if needed, before restore, deployment, or test execution.
-
-Changes apply after restarting the MCP server/client. Running servers retain their startup selection; there are no live tool-list updates. Disabled tools are omitted from discovery and their calls are rejected. The generic operation runner and legacy alias also require the underlying operation's tool switch to be on. These switches replace the old generic/legacy exposure environment flags. MCP resources and Command Palette operations remain available independently.
-
-Enable **Get Operation Status** and **Answer Operation Prompt** if you want the AI client to check progress or answer operation follow-up prompts. An enabled operation can also resume its own pending session when called again with answers. Apply settings between operations to avoid interrupting the client connection.
-
-For example, to additionally expose AL builds:
-
-```json
-"bcDevToolset": {
-  "selectArtifact": "Latest",
-  "mcpTools": {
-    "bc_dev_toolset_build_all_apps": true
-  }
-}
-```
-
-The managed Codex MCP configuration requests the effective tool selection from the authenticated bridge for its startup workspace. Each MCP process captures that selection once, so different workspaces can declare different tools without overwriting a global selection. Keep the matching VS Code extension host running and restart the MCP client after changes. If the bridge is missing or cannot provide the settings, discovery fails with recovery instructions. Development Hosts skip automatic Codex configuration maintenance; run **Configure Codex MCP Integration** there explicitly when testing this integration.
-
-Manually configured clients can use `BCDEVTOOLSET_MCP_TOOL_SETTINGS_SOURCE=bridge` for workspace selection, or pass a fixed boolean map as JSON in `BCDEVTOOLSET_MCP_TOOL_SETTINGS`. Without either, the five startup tools are declared by default.
-
-#### Codex
-
-Codex does not automatically discover MCP servers contributed through the VS Code extension API. Run `BC Dev Toolset: Configure Codex MCP Integration` to add or update the `bc-dev-toolset` MCP server entry in your Codex configuration. The operation enables automatic configuration maintenance and adds managed global Codex instructions so Codex knows to use BC Dev Toolset MCP operations in your AL workspaces. After an extension upgrade, the extension updates the versioned MCP server path on its first activation; restart Codex afterward to load the new server. Run `BC Dev Toolset: Disable Codex MCP Integration` to opt out and remove the managed configuration. You do not need to add these instructions to each AL repository.
-
-The Codex MCP server uses the VS Code terminal bridge belonging to the current workspace for PowerShell-backed operations. Multiple VS Code windows are supported concurrently: each extension host publishes an isolated, authenticated instance, and a Codex MCP process binds once to the live instance that owns its startup working directory. Keep the extension active in each workspace where Codex should run operations in that window's visible terminal. Cross-workspace bridge requests fail closed.
-
-PowerShell-backed operations clear the interactive terminal and display their operation title in an exclamation-mark banner before execution. Non-interactive runs retain earlier output and print the same banner.
-
-## BC Data access
-
-BC Data access provides seven individually opt-in `bc_dev_toolset_data_*` tools: six for discovery/readiness/schema/record reads and one for explicit native insert, modify, delete or rename. They default to disabled; data calls never install apps or launch a PowerShell operation. Use **Initialize BC Data Access** to deploy/verify the bundled companion on one Container, Cloud or OnPrem configuration (Dev, Test or Production) selected from the configured options. Cloud uses tenant/environment OAuth; OnPrem uses an explicit OData endpoint and Windows or HTTPS UserPassword authentication. Optional per-container `bcData.provisioningEnabled` maintains it during container preparation, independently of tool exposure. Stored credentials reuse Windows Credential Manager without plaintext fallback or a new process per call. The single `bc_dev_toolset_data_mutate_records` tool requires an explicit operation permitted by that connection's `bcData.allowedMutationOperations` (empty by default) or `bcData.allowedAllMutationOperations: true` (overrides the list to permit all four operations), plus the separate `BCDDataWrite` service/`BCD DATA WRITE` permission and native business-table rights; read-only users receive no write grant. One call owns a bounded receipt scope; unknown outcomes must be reconciled rather than blindly repeated. See the [BC Data setup and limits](vscode-extension/README.md#bc-data-access) and [runtime verification](documentation/BCDataCompatibilityExperiments.md).
-
-## BCQuality integration
-
-In **BC Dev Toolset: Show Operations List**, choose **Curated Skills** for **Update BCQuality** and **Show BCQuality Status**. Both commands are also available directly from the Command Palette; they are not exposed as MCP tools.
-
-The VS Code extension can maintain one shared [BCQuality](https://github.com/microsoft/BCQuality) checkout and register personal skills for Copilot, Codex, and Claude Code across development projects. Set the machine-specific User setting `bcDevToolset.bcQualityPath` to an absolute path such as `C:\Knowledge\BCQuality`. On activation/reload, the extension clones an absent or empty directory, or fast-forward updates an existing clean checkout on `main`. Local edits, pinned revisions, and usable offline content are preserved. BCQuality does not need to be a workspace folder.
-
-Run **BC Dev Toolset: Update BCQuality** to retry maintenance or **BC Dev Toolset: Show BCQuality Status** to inspect the current commit, agent adapters, and maintenance results. Clearing the setting removes unchanged extension-owned adapters and retains the checkout. Agent discovery and filesystem permissions are separate: a restricted agent may still need access to the content directory. See the [extension&#39;s BCQuality setup guide](vscode-extension/README.md#bcquality-across-agents) for skill locations, supported capabilities, and remote-session limitations.
-
-## Curated skill source
-
-The extension also supports a configurable trusted GitHub skill source alongside BCQuality. Once the repository exists, set the machine-specific User settings `bcDevToolset.curatedSkillsRepositoryUrl` and `bcDevToolset.curatedSkillsPath`. Both default to empty; leave them empty until setup is ready. Provide the source's routing instructions at `skills/entry.md`. On activation/reload, the extension maintains its dedicated checkout and registers one `bcdevtoolset-curated-source` adapter in `~/.agents/skills`, preserving existing BCQuality and personal skills. Both repositories use the same approach: one broadly discoverable source adapter delegates skill selection to its own Entry instructions. BCQuality uses `bcdevtoolset-bcquality` for Copilot, Codex, and Claude Code. New upstream skills require no new redirects; unchanged toolset-owned per-skill redirects are retired after successful source registration.
-
-Choose **Curated Skills** in **Show Operations List** for **Update Curated Skills** and **Show Curated Skills Status**, also available from the Command Palette. These commands are not MCP tools. Clearing both settings removes only unchanged managed adapters and retains the clone. See the [curated skill source setup guide](vscode-extension/README.md#curated-skill-source) for repository layout, update behavior, authentication, safeguards and activation details.
-
-Private HTTPS skill repositories can use **Configure Curated Skills Access Token** to store a repository-specific token in VS Code's encrypted SecretStorage. **Remove Curated Skills Access Token** deletes that entry, and **Check Curated Skills Access** verifies access without cloning or updating. Tokens stay outside settings, URLs and skill files. Existing Git credentials or SSH keys remain available when no toolset token applies. These commands are in **Curated Skills** and the Command Palette; credential setup is human-only.
 
 ## Prerequisites
 
@@ -259,6 +177,89 @@ Private HTTPS skill repositories can use **Configure Curated Skills Access Token
    ```
 
    The *Install Prerequisites* operation performs these steps automatically and uses `dotnet tool update` when AL Runner is already installed.
+
+## Running the Toolset operations
+
+### Command Palette
+
+All the operations are available through the VS Code Command Palette. You can type them out directly or you can use the ***BC Dev Toolset: Show Operations List*** that will let you select any of the operations from a drop-down menu.
+
+Run ***BC Dev Toolset: Show Help*** to open this README in VS Code's rendered Markdown preview.
+
+### MCP server
+
+The extension contributes an MCP server named `BC Dev Toolset Operations` in VS Code. MCP-aware agents can use it to run BC Dev Toolset operations for the current AL workspace, such as creating containers, publishing apps, invoking tests, or showing active licenses. Agents can call `bc_dev_toolset_show_help` or read `bcdevtoolset://help/readme` to use this README when helping you explore, configure, or troubleshoot the toolset.
+
+PowerShell-backed operations still run in the visible `BC Dev Toolset: <PowerShell executable>` terminal. This lets you follow long-running work, such as creating a container or downloading artifacts, while the agent waits for the operation result.
+
+The AL test MCP operation returns a compiled report instead of replaying every successful prerequisite step. It includes build, container-preparation, and test stage status; successful prerequisite stages are reduced to their status. A failed build reports the first 20 recognized AL compiler errors while omitting compiler warnings and informational entries; if compiler errors cannot be recognized safely, the complete captured build diagnostics are returned. Other failed stages include their captured diagnostics. Successful test runs return totals, while failed runs return up to 20 individual test failure details. The full operation remains visible in the terminal.
+
+Some operations require confirmation before they start. If an operation asks a supported question while running, the visible terminal shows the question and the operation pauses. The agent may answer low-risk operational questions when it has enough context, but sensitive prompts and destructive user decisions still require you to choose. Operations started from the Command Palette keep the normal terminal behavior and can always be answered directly in the terminal.
+
+For a non-sensitive MCP prompt marked `agentAllowed: false`, give your explicit decision in chat; the agent relays it with `bc_dev_toolset_answer_operation_prompt`. While the terminal displays “Waiting for MCP agent/user answer...”, it is waiting for that tool response, not keyboard input. Sensitive prompts continue to use the terminal.
+
+MCP operations with declared inputs use a non-mutating preflight call first: omit `execute: true` to receive all relevant questions, including conditional questions, then call the same tool with `execute: true` and the named answers. Test targets resolve from the workspace baseline and configured platform, identically for humans and agents. MCP operation tools also accept a `promptAnswers` object keyed by prompt ID for conditional prompts. Calling the same operation with answers while it is waiting resumes the existing session and retains all supplied answers for later prompts; it does not restart the operation. Sensitive decisions remain in the visible terminal.
+
+You do not need to know the MCP tool names for normal use. Ask the agent for the BC Dev Toolset action you want, and the MCP server exposes focused operation tools for the agent to choose from.
+
+#### MCP tool switches
+
+All extension settings use the `bcDevToolset` prefix. On startup, the extension automatically renames `dam-pav.bcdevtoolset` and `dam-pav.bcDevToolset` entries in the current user profile, open workspace, and workspace-folder settings. Entire values, including unknown properties and arrays, are preserved. A notification reports completed migration; no confirmation is requested. Entries whose destination already exists are left intact and reported for review. Unsaved or invalid settings files are left unchanged and retried on a later startup.
+
+Workspace and User MCP tool selections are stored inside the `bcDevToolset` object under `mcpTools`. Run **BC Dev Toolset: Configure MCP Tools**, choose **Local**, **Workspace**, or **User**, and select the tools to expose. Saving writes an explicit boolean for every known tool at that scope, even when it matches the inherited value, and preserves unrelated settings. JSON settings also provide completion for all tool names.
+
+Local selections are stored in the top-level `mcpTools` object in `.bcdevtoolset/settings.json` (or the workspace-relative `bcDevToolset.localSettingsPath`). Local values override workspace values, then user values, per tool. In manually edited settings, omitted switches inherit the next level; the picker writes a complete selection so each scope retains its own decision. Restart the MCP server/client after editing local selections.
+
+Get Workspace, Get Operation Status, Answer Operation Prompt, Invoke AL Tests, and Check and start configured containers default to on for a fresh installation. All other MCP tools default to off. Each explicitly configured true or false value overrides less granular scopes per tool: Local, then Workspace, then User. Unset values inherit from the next scope. In a multi-root workspace, save Workspace settings in the `.code-workspace` file. Native per-setting Preferences checkboxes are no longer contributed, because they write separate dotted keys.
+
+**Check and start configured containers** (`ensureContainers`, MCP tool `bc_dev_toolset_ensure_containers`) checks the distinct container names in effective settings, including `.bcdevtoolset/settings.json`, for configurations whose `serverType` is `Container`. Its MCP switch is enabled by default on deployment so agents can recover workspace containers; an explicit `false` in Local, Workspace, or User settings remains respected. The operation starts created or stopped containers, restarts running unhealthy containers once, and leaves healthy containers running. Containers already starting or restarting are allowed to finish. It waits up to 120 seconds per container for a running state and, when a Docker health check exists, healthy status. Running containers without a health check are reported ready based on their running state. Each result includes the action and final status; failures do not prevent checks of the remaining configured containers, but make the operation fail overall. Missing containers are reported and must be created separately. Paused, dead, or removing containers require manual recovery. Docker must already be available in Windows-container mode. This operation never creates or replaces containers and does not require BC credentials. Container-dependent operations run the same readiness check automatically before using existing configured containers; they continue to skip missing containers where they did before. AL test tool and page script tests run it for the selected container after creating that container if needed, before restore, deployment, or test execution.
+
+Changes apply after restarting the MCP server/client. Running servers retain their startup selection; there are no live tool-list updates. Disabled tools are omitted from discovery and their calls are rejected. The generic operation runner and legacy alias also require the underlying operation's tool switch to be on. These switches replace the old generic/legacy exposure environment flags. MCP resources and Command Palette operations remain available independently.
+
+Enable **Get Operation Status** and **Answer Operation Prompt** if you want the AI client to check progress or answer operation follow-up prompts. An enabled operation can also resume its own pending session when called again with answers. Apply settings between operations to avoid interrupting the client connection.
+
+For example, to additionally expose AL builds:
+
+```json
+"bcDevToolset": {
+  "selectArtifact": "Latest",
+  "mcpTools": {
+    "bc_dev_toolset_build_all_apps": true
+  }
+}
+```
+
+The managed Codex MCP configuration requests the effective tool selection from the authenticated bridge for its startup workspace. Each MCP process captures that selection once, so different workspaces can declare different tools without overwriting a global selection. Keep the matching VS Code extension host running and restart the MCP client after changes. If the bridge is missing or cannot provide the settings, discovery fails with recovery instructions. Development Hosts skip automatic Codex configuration maintenance; run **Configure Codex MCP Integration** there explicitly when testing this integration.
+
+Manually configured clients can use `BCDEVTOOLSET_MCP_TOOL_SETTINGS_SOURCE=bridge` for workspace selection, or pass a fixed boolean map as JSON in `BCDEVTOOLSET_MCP_TOOL_SETTINGS`. Without either, the five startup tools are declared by default.
+
+#### Codex
+
+Codex does not automatically discover MCP servers contributed through the VS Code extension API. Run `BC Dev Toolset: Configure Codex MCP Integration` to add or update the `bc-dev-toolset` MCP server entry in your Codex configuration. The operation enables automatic configuration maintenance and adds managed global Codex instructions so Codex knows to use BC Dev Toolset MCP operations in your AL workspaces. After an extension upgrade, the extension updates the versioned MCP server path on its first activation; restart Codex afterward to load the new server. Run `BC Dev Toolset: Disable Codex MCP Integration` to opt out and remove the managed configuration. You do not need to add these instructions to each AL repository.
+
+The Codex MCP server uses the VS Code terminal bridge belonging to the current workspace for PowerShell-backed operations. Multiple VS Code windows are supported concurrently: each extension host publishes an isolated, authenticated instance, and a Codex MCP process binds once to the live instance that owns its startup working directory. Keep the extension active in each workspace where Codex should run operations in that window's visible terminal. Cross-workspace bridge requests fail closed.
+
+PowerShell-backed operations clear the interactive terminal and display their operation title in an exclamation-mark banner before execution. Non-interactive runs retain earlier output and print the same banner.
+
+## BC Data access
+
+BC Data access provides seven individually opt-in `bc_dev_toolset_data_*` tools: six for discovery/readiness/schema/record reads and one for explicit native insert, modify, delete or rename. They default to disabled; data calls never install apps or launch a PowerShell operation. Use **Initialize BC Data Access** to deploy/verify the bundled companion on one Container, Cloud or OnPrem configuration (Dev, Test or Production) selected from the configured options. Cloud uses tenant/environment OAuth; OnPrem uses an explicit OData endpoint and Windows or HTTPS UserPassword authentication. Optional per-container `bcData.provisioningEnabled` maintains it during container preparation, independently of tool exposure. Stored credentials reuse Windows Credential Manager without plaintext fallback or a new process per call. The single `bc_dev_toolset_data_mutate_records` tool requires an explicit operation permitted by that connection's `bcData.allowedMutationOperations` (empty by default) or `bcData.allowedAllMutationOperations: true` (overrides the list to permit all four operations), plus the separate `BCDDataWrite` service/`BCD DATA WRITE` permission and native business-table rights; read-only users receive no write grant. One call owns a bounded receipt scope; unknown outcomes must be reconciled rather than blindly repeated. See the [BC Data setup and limits](vscode-extension/README.md#bc-data-access) and [runtime verification](documentation/BCDataCompatibilityExperiments.md).
+
+## BCQuality integration
+
+In **BC Dev Toolset: Show Operations List**, choose **Curated Skills** for **Update BCQuality** and **Show BCQuality Status**. Both commands are also available directly from the Command Palette; they are not exposed as MCP tools.
+
+The VS Code extension can maintain one shared [BCQuality](https://github.com/microsoft/BCQuality) checkout and register personal skills for Copilot, Codex, and Claude Code across development projects. Set the machine-specific User setting `bcDevToolset.bcQualityPath` to an absolute path such as `C:\Knowledge\BCQuality`. On activation/reload, the extension clones an absent or empty directory, or fast-forward updates an existing clean checkout on `main`. Local edits, pinned revisions, and usable offline content are preserved. BCQuality does not need to be a workspace folder.
+
+Run **BC Dev Toolset: Update BCQuality** to retry maintenance or **BC Dev Toolset: Show BCQuality Status** to inspect the current commit, agent adapters, and maintenance results. Clearing the setting removes unchanged extension-owned adapters and retains the checkout. Agent discovery and filesystem permissions are separate: a restricted agent may still need access to the content directory. See the [extension&#39;s BCQuality setup guide](vscode-extension/README.md#bcquality-across-agents) for skill locations, supported capabilities, and remote-session limitations.
+
+## Curated skill source
+
+The extension also supports a configurable trusted GitHub skill source alongside BCQuality. Once the repository exists, set the machine-specific User settings `bcDevToolset.curatedSkillsRepositoryUrl` and `bcDevToolset.curatedSkillsPath`. Both default to empty; leave them empty until setup is ready. Provide the source's routing instructions at `skills/entry.md`. On activation/reload, the extension maintains its dedicated checkout and registers one `bcdevtoolset-curated-source` adapter in `~/.agents/skills`, preserving existing BCQuality and personal skills. Both repositories use the same approach: one broadly discoverable source adapter delegates skill selection to its own Entry instructions. BCQuality uses `bcdevtoolset-bcquality` for Copilot, Codex, and Claude Code. New upstream skills require no new redirects; unchanged toolset-owned per-skill redirects are retired after successful source registration.
+
+Choose **Curated Skills** in **Show Operations List** for **Update Curated Skills** and **Show Curated Skills Status**, also available from the Command Palette. These commands are not MCP tools. Clearing both settings removes only unchanged managed adapters and retains the clone. See the [curated skill source setup guide](vscode-extension/README.md#curated-skill-source) for repository layout, update behavior, authentication, safeguards and activation details.
+
+Private HTTPS skill repositories can use **Configure Curated Skills Access Token** to store a repository-specific token in VS Code's encrypted SecretStorage. **Remove Curated Skills Access Token** deletes that entry, and **Check Curated Skills Access** verifies access without cloning or updating. Tokens stay outside settings, URLs and skill files. Existing Git credentials or SSH keys remain available when no toolset token applies. These commands are in **Curated Skills** and the Command Palette; credential setup is human-only.
 
 ## Workspaces
 
