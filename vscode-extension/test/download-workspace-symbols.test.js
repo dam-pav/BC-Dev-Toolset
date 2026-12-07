@@ -21,7 +21,7 @@ const defaultTargets = [
   { name: 'Newer Development', serverType: 'Container', targetType: 'Dev', container: 'symbols-newer', authentication: 'Windows', platform: '27.0' }
 ];
 
-function fixture(t, { targets = defaultTargets, sharedCache = false, linkedCache = false } = {}) {
+function fixture(t, { targets = defaultTargets, sharedCache = false, linkedCache = false, seedUnrelatedPackage = true } = {}) {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-workspace-symbols-'));
   // Windows CI may give Node a short temp path while PowerShell records the canonical path.
   const root = authorizeRoot(fs.realpathSync.native(ownedRoot), 'Test fixture'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename -- resolve only the directory this fixture just created
@@ -50,7 +50,9 @@ function fixture(t, { targets = defaultTargets, sharedCache = false, linkedCache
     });
   }
   write('Tests/.vscode/settings.json', { 'al.packageCachePath': sharedCache ? '../Extension/.alpackages' : ['custom-cache', 'additional-cache'] });
-  write('Extension/.alpackages/unrelated.app', 'keep this package');
+  if (seedUnrelatedPackage) {
+    write('Extension/.alpackages/unrelated.app', 'keep this package');
+  }
   if (linkedCache) {
     const destination = resolveWithinRoot(root, 'Extension/.alpackages');
     const junction = resolveWithinRoot(root, 'Tests/custom-cache');
@@ -155,12 +157,15 @@ function assertSymbolProgress(result) {
   assert.doesNotMatch(result.stdout, /private-backend-symbol-detail/);
 }
 
-function payrollWorkspace(t, testDependencies = [payroll]) {
-  const workspace = fixture(t);
+function payrollWorkspace(t, { testDependencies = [payroll, toolkit], productionOverrides = {}, testFirst = false } = {}) {
+  const workspace = fixture(t, { seedUnrelatedPackage: false });
   const productionManifest = JSON.parse(workspace.read('Extension/app.json'));
   const testManifest = JSON.parse(workspace.read('Tests/app.json'));
-  workspace.write('Extension/app.json', { ...productionManifest, ...payroll, dependencies: [] });
+  workspace.write('Extension/app.json', { ...productionManifest, ...payroll, dependencies: [], ...productionOverrides });
   workspace.write('Tests/app.json', { ...testManifest, name: 'Payroll Test', dependencies: testDependencies });
+  if (testFirst) {
+    workspace.write('fixture.code-workspace', { folders: ['Tests', 'Extension', 'Later'].map(folder => ({ path: folder })) });
+  }
   return workspace;
 }
 
@@ -216,7 +221,7 @@ test('workspace operation uses the sole newer Dev container when there is no bas
 });
 
 test('a Test codeunit without a manifest Test Toolkit dependency uses the Dev container', t => {
-  const workspace = payrollWorkspace(t);
+  const workspace = payrollWorkspace(t, { testDependencies: [payroll] });
   workspace.write('Tests/src/Codeunits/PayrollTests.al', `
 codeunit 50121 "Payroll Tests"
 {
@@ -226,21 +231,78 @@ codeunit 50121 "Payroll Tests"
   const result = workspace.run();
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /Downloading symbols for 'Payroll Test' from container 'symbols-dev'/);
-  assert.deepEqual(result.attempts.filter(attempt => attempt.name === payroll.name).map(attempt => attempt.container), ['symbols-dev']);
-  assert.deepEqual(workspace.packages('Tests/custom-cache').map(entry => entry.sourceContainer), ['symbols-dev', 'symbols-dev', 'symbols-dev']);
+  assert.deepEqual(result.attempts.filter(attempt => attempt.name === payroll.name), []);
+  assert.deepEqual(workspace.packages('Tests/custom-cache').map(entry => entry.sourceContainer), ['symbols-dev', 'symbols-dev']);
 });
 
-test('an app with a manifest Test Toolkit dependency uses the Test container even without AL source', t => {
-  const workspace = payrollWorkspace(t, [payroll, toolkit]);
-  assert.equal(workspace.exists('Tests/src'), false);
+for (const [description, options] of [
+  ['matching version', {}],
+  ['newer version listed after the dependent project', { productionOverrides: { version: '1.1.0.0' }, testFirst: true }]
+]) {
+  test(`workspace operation fetches external symbols with an unpublished local dependency at a ${description}`, t => {
+    const workspace = payrollWorkspace(t, options);
+    const developmentCache = 'Extension/.alpackages';
+    const testCache = 'Tests/custom-cache';
+    const testManifest = workspace.read('Tests/app.json');
+    assert.equal(workspace.exists(developmentCache), false);
+    assert.equal(workspace.exists(testCache), false);
+    assert.equal(workspace.exists('Tests/src'), false);
 
-  const result = workspace.run();
+    const result = workspace.run({ withheldTestPackage: payroll.name });
+    assert.deepEqual(result.attempts.filter(attempt => attempt.name === payroll.name), [], result.stdout);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /DONE/);
+    assert.match(result.stdout, /Downloading symbols for 'Payroll Test' from container 'symbols-test'/);
+    assert.deepEqual(result.attempts.filter(attempt => attempt.name === toolkit.name).map(attempt => attempt.container), ['symbols-test']);
+    assert.deepEqual(workspace.packages(developmentCache).map(entry => [entry.name, entry.sourceContainer]).sort(), [
+      ['Application', 'symbols-dev'], ['System', 'symbols-dev']
+    ]);
+    assert.deepEqual(workspace.packages(testCache).map(entry => [entry.name, entry.sourceContainer]).sort(), [
+      ['Application', 'symbols-test'], [toolkit.name, 'symbols-test'], ['System', 'symbols-test']
+    ]);
+    assert.equal(workspace.read('Tests/app.json'), testManifest);
+    workspace.assertStagingCleaned(result.attempts);
+  });
+}
+
+test('workspace operation downloads external symbols propagated by an unpublished local dependency', t => {
+  const workspace = payrollWorkspace(t, { productionOverrides: { propagateDependencies: true, dependencies: [core] } });
+
+  const result = workspace.run({ withheldTestPackage: payroll.name });
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /Downloading symbols for 'Payroll Test' from container 'symbols-test'/);
-  assert.deepEqual(result.attempts.filter(attempt => attempt.name === payroll.name).map(attempt => attempt.container), ['symbols-test']);
-  assert.deepEqual(result.attempts.filter(attempt => attempt.name === toolkit.name).map(attempt => attempt.container), ['symbols-test']);
-  assert.deepEqual(workspace.packages('Tests/custom-cache').map(entry => entry.sourceContainer), ['symbols-test', 'symbols-test', 'symbols-test', 'symbols-test']);
+  assert.deepEqual(result.attempts.filter(attempt => attempt.name === payroll.name), []);
+  assert.deepEqual(result.attempts.filter(attempt => attempt.name === core.name)
+    .map(({ container, tenant }) => ({ container, tenant })), [
+    { container: 'symbols-dev', tenant: 'dev-tenant' },
+    { container: 'symbols-test', tenant: 'test-tenant' }
+  ]);
+  assert.deepEqual(workspace.packages('Extension/.alpackages').map(entry => [entry.name, entry.sourceContainer]).sort(), [
+    ['Application', 'symbols-dev'], [core.name, 'symbols-dev'], [shared.name, 'symbols-dev'], ['System', 'symbols-dev']
+  ]);
+  assert.deepEqual(workspace.packages('Tests/custom-cache').map(entry => [entry.name, entry.sourceContainer]).sort(), [
+    ['Application', 'symbols-test'], [core.name, 'symbols-test'], [toolkit.name, 'symbols-test'], [shared.name, 'symbols-test'], ['System', 'symbols-test']
+  ]);
+  workspace.assertStagingCleaned(result.attempts);
 });
+
+for (const [description, productionOverrides] of [
+  ['a different app ID', { id: '5501fb64-2a7b-4c0f-93a4-6feb95f8a11e' }],
+  ['a different publisher', { publisher: 'Other Publisher' }],
+  ['a different name', { name: 'Other Name' }],
+  ['a lower version', { version: '0.9.9.9' }]
+]) {
+  test(`workspace operation downloads a dependency when its local candidate has ${description}`, t => {
+    const workspace = payrollWorkspace(t, { productionOverrides });
+    const result = workspace.run();
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.deepEqual(result.attempts.filter(attempt => attempt.name === payroll.name)
+      .map(({ publisher, container, version }) => ({ publisher, container, version })), [
+      { publisher: payroll.publisher, container: 'symbols-test', version: payroll.version }
+    ]);
+    assert.ok(workspace.packages('Tests/custom-cache').some(entry => entry.id === payroll.id && entry.sourceContainer === 'symbols-test'));
+    workspace.assertStagingCleaned(result.attempts);
+  });
+}
 
 test('an explicit root-only workspace does not discover nested apps', t => {
   const workspace = fixture(t);
@@ -374,7 +436,7 @@ test('a nonterminating download error reports partial completion and skips later
 });
 
 test('a missing Payroll dependency from the Test container fails even when cached and available from Dev', t => {
-  const workspace = payrollWorkspace(t, [payroll, toolkit]);
+  const workspace = payrollWorkspace(t, { productionOverrides: { version: '0.9.9.9' } });
   const cache = 'Tests/custom-cache';
   const packagePath = `${cache}/${payroll.publisher}_${payroll.name}_${payroll.version}.app`;
   const cachedPackage = { ...payroll, sourceContainer: 'stale-container' };

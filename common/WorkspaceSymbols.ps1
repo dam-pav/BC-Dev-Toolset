@@ -95,6 +95,8 @@ function Get-WorkspaceSymbolDownloads {
     }
 
     $sourcesByCache = @{}
+    $workspaceAppsById = @{}
+    $downloads = [Collections.Generic.List[object]]::new()
     foreach ($root in $roots) {
         $manifestPath = [IO.Path]::GetFullPath([IO.Path]::Combine($root, 'app.json'))
         if (-not (Test-SymbolPathWithinRoot -Root $root -Path $manifestPath)) { throw 'App manifest escaped its project root.' }
@@ -145,16 +147,81 @@ function Get-WorkspaceSymbolDownloads {
             }
             $sourcesByCache[$cache] = @{ App = $manifest.name; Container = $target.container; Tenant = $tenant }
         }
-        [pscustomobject]@{ Manifest = $manifest; Target = $target; Tenant = $tenant; Cache = $cachePaths[0] }
+        $downloads.Add([pscustomobject]@{
+            Manifest = $manifest
+            Target = $target
+            Tenant = $tenant
+            Cache = $cachePaths[0]
+            RequiredPackages = @()
+        })
+        $appId = [guid]::Empty
+        if ([guid]::TryParse([string]$manifest.Id, [ref]$appId) -and $appId -ne [guid]::Empty) {
+            # The workspace build rejects duplicate IDs, so they cannot supply a local dependency.
+            if ($workspaceAppsById.ContainsKey($appId)) {
+                $workspaceAppsById[$appId] = $null
+            } else {
+                $workspaceAppsById[$appId] = $manifest
+            }
+        }
     }
     if (-not $sourcesByCache.Count) {
         throw (New-BcExpectedFailure -Stage 'symbol download planning' -Message (
             'No AL apps with an app.json file were found. Open an AL workspace and retry. Symbol downloads and package cache writes were not started.'))
     }
+
+    foreach ($download in $downloads) {
+        $download.RequiredPackages = @(Get-WorkspaceRequiredSymbolPackages -Manifest $download.Manifest -WorkspaceAppsById $workspaceAppsById)
+        $download
+    }
+}
+
+function Get-WorkspaceRequiredSymbolPackages {
+    param($Manifest, [hashtable] $WorkspaceAppsById)
+
+    # Each project needs the external symbols of its local dependencies in its own target cache.
+    $pendingApps = [Collections.Generic.Queue[object]]::new()
+    $visitedAppIds = [Collections.Generic.HashSet[guid]]::new()
+    $appId = [guid]::Empty
+    if ([guid]::TryParse([string]$Manifest.Id, [ref]$appId) -and $appId -ne [guid]::Empty) {
+        [void]$visitedAppIds.Add($appId)
+    }
+    $pendingApps.Enqueue($Manifest)
+    while ($pendingApps.Count) {
+        $app = $pendingApps.Dequeue()
+        Get-RequiredSymbolPackages -Manifest $app -ExcludeDependencies
+        foreach ($dependency in $app.dependencies) {
+            if ($null -eq $dependency) { continue }
+            $localApp = Find-CompatibleWorkspaceSymbolApp -Dependency $dependency -DeclaringApp $app -WorkspaceAppsById $WorkspaceAppsById
+            if ($localApp) {
+                if ($visitedAppIds.Add([guid]$localApp.Id)) { $pendingApps.Enqueue($localApp) }
+                continue
+            }
+            $dependency
+        }
+    }
+}
+
+function Find-CompatibleWorkspaceSymbolApp {
+    param($Dependency, $DeclaringApp, [hashtable] $WorkspaceAppsById)
+
+    $dependencyId = if ($Dependency.Id) { $Dependency.Id } else { $Dependency.AppId }
+    $appId = [guid]::Empty
+    if (-not $Dependency.Publisher -or -not $Dependency.Name -or
+        -not [guid]::TryParse([string]$dependencyId, [ref]$appId)) { return }
+
+    $localApp = $WorkspaceAppsById[$appId]
+    $localVersion = $null
+    $minimumVersion = $null
+    if ($localApp -and -not [object]::ReferenceEquals($localApp, $DeclaringApp) -and
+        $localApp.Publisher -eq $Dependency.Publisher -and $localApp.Name -eq $Dependency.Name -and
+        [version]::TryParse([string]$localApp.Version, [ref]$localVersion) -and
+        [version]::TryParse([string]$Dependency.Version, [ref]$minimumVersion) -and $localVersion -ge $minimumVersion) {
+        $localApp
+    }
 }
 
 function Get-RequiredSymbolPackages {
-    param($Manifest)
+    param($Manifest, [switch] $ExcludeDependencies)
 
     if ($Manifest.platform) {
         [pscustomobject]@{ Id = '8874ed3a-0643-4247-9ced-7a7002f7135d'; Publisher = 'Microsoft'; Name = 'System'; Version = $Manifest.platform }
@@ -165,7 +232,9 @@ function Get-RequiredSymbolPackages {
     if ($Manifest.test) {
         [pscustomobject]@{ Publisher = 'Microsoft'; Name = 'Test'; Version = $Manifest.test }
     }
-    $Manifest.dependencies | Where-Object { $null -ne $_ }
+    if (-not $ExcludeDependencies) {
+        $Manifest.dependencies | Where-Object { $null -ne $_ }
+    }
 }
 
 function Get-DownloadedSymbolManifest {
@@ -213,7 +282,7 @@ function Save-WorkspaceAppSymbols {
     $requestDescription = ''
     try {
         $requests = [Collections.Generic.Queue[object]]::new()
-        foreach ($request in @(Get-RequiredSymbolPackages -Manifest $Download.Manifest)) {
+        foreach ($request in $Download.RequiredPackages) {
             $requests.Enqueue(@{ Reference = $request; Declared = $true })
         }
         Write-Host "Downloading symbols for '$appName' from container '$container'." -ForegroundColor Blue
