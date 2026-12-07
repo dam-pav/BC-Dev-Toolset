@@ -1,9 +1,123 @@
 'use strict';
 
 const path = require('path');
+const { createHash } = require('node:crypto');
 
 const serverTableName = 'mcp_servers.bc-dev-toolset';
 const environmentTableName = `${serverTableName}.env`;
+const microsoftAlTable = '[mcp_servers.al]';
+const microsoftAlOwner = '# Managed by BC Dev Toolset: Microsoft AL MCP';
+
+function reconcileMicrosoftAlMcpConfig(content, { launcherPath, isStaleStockPath } = {}) {
+  const registration = findMicrosoftAlMcpRegistration(content);
+  const managed = registration?.managed;
+  const canReplace = !managed && launcherPath && registration?.stockPath && isStaleStockPath?.(registration.stockPath);
+  if (registration && !managed && !canReplace) {
+    return { content, status: 'preserved' };
+  }
+  if (!launcherPath) {
+    return { content: removeManagedMicrosoftAlMcpConfig(content), status: 'unavailable' };
+  }
+
+  const fields = [
+    `command = ${JSON.stringify(launcherPath)}`,
+    'args = ["launchmcpserver", "--transport", "stdio"]'
+  ];
+  const section = [microsoftAlTable, getMicrosoftAlOwnershipComment(fields), ...fields];
+  const newline = content.includes('\r\n') ? '\r\n' : '\n';
+  const block = `${section.join(newline)}${newline}`;
+  if (registration) {
+    return { content: replaceMicrosoftAlMcpSection(content, registration, block), status: 'managed' };
+  }
+  const separator = !content ? '' : content.endsWith(newline) ? newline : newline.repeat(2);
+  return { content: `${content}${separator}${block}`, status: 'managed' };
+}
+
+function removeManagedMicrosoftAlMcpConfig(content) {
+  const registration = findMicrosoftAlMcpRegistration(content);
+  return registration?.managed ? replaceMicrosoftAlMcpSection(content, registration, '') : content;
+}
+
+function replaceMicrosoftAlMcpSection(content, { start, end }, replacement) {
+  return `${content.slice(0, start)}${replacement}${content.slice(end)}`;
+}
+
+function findMicrosoftAlMcpRegistration(content) {
+  // Blank multiline strings before identifying TOML headers and assignments. Keep offsets intact.
+  const structuralContent = content.replace(/#.*$|"""(?:\\[\s\S]|(?!""")[\s\S])*"""|'''(?:(?!''')[\s\S])*'''|"(?:\\.|[^"\r\n])*"|'[^'\r\n]*'/gm,
+    (token) => token.startsWith('"""') || token.startsWith("'''") ? token.replace(/[^\r\n]/g, ' ') : token);
+  const serverTable = /^\[\s*mcp_servers\s*\]/;
+  const alTable = /^\[\[?\s*mcp_servers\s*\.\s*al(?=\s*[.\]])/;
+  const rootAssignment = /^mcp_servers\s*(?:=|\.\s*al\s*[.=])/;
+  const serverAssignment = /^al\s*[.=]/;
+  let section;
+  let conflicting = false;
+  let table = '';
+
+  for (const match of structuralContent.matchAll(/[^\r\n]+/g)) {
+    const rawLine = match[0].trim();
+    const line = normalizeMicrosoftAlTomlKeys(rawLine);
+    if (line.startsWith('[')) {
+      if (section && section.end === undefined) section.end = match.index;
+      if (alTable.test(line)) {
+        if (section || rawLine !== microsoftAlTable) conflicting = true;
+        else section = { start: match.index };
+      }
+      table = serverTable.test(line) ? 'servers' : 'other';
+    } else if ((!table && rootAssignment.test(line)) || (table === 'servers' && serverAssignment.test(line))) {
+      conflicting = true;
+    }
+  }
+  if (conflicting || !section) return conflicting ? {} : undefined;
+
+  const text = content.slice(section.start, section.end ?? content.length);
+  const lines = [...text.matchAll(/^[^\r\n]+/gm)];
+  const ownership = lines[1]?.[0];
+  const tagged = ownership?.startsWith(`${microsoftAlOwner} `);
+  const lastField = lines.findLast((line) => line[0].trim() && !line[0].trimStart().startsWith('#'));
+  const fields = lines.slice(tagged ? 2 : 1, lines.indexOf(lastField) + 1).map((line) => line[0]).filter((line) => line.trim());
+  const managed = tagged && ownership === getMicrosoftAlOwnershipComment(fields);
+  if (tagged && !managed) return {};
+  const stockPath = lines[0]?.[0] === microsoftAlTable && fields.length === 2 ? getMicrosoftAlLauncher(fields, managed) : undefined;
+  if (!stockPath) return {};
+  const end = section.start + lastField.index + lastField[0].length;
+  const newline = text.slice(end - section.start).match(/^\r?\n/)?.[0] || '';
+  return { start: section.start, end: end + newline.length, managed, stockPath };
+}
+
+function getMicrosoftAlOwnershipComment(fields) {
+  // Fingerprint the generated settings so manual edits release Toolset ownership.
+  const fingerprint = createHash('sha256').update(fields.join('\n')).digest('hex');
+  return `${microsoftAlOwner} ${fingerprint}`;
+}
+
+function normalizeMicrosoftAlTomlKeys(line) {
+  return line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, (token) => {
+    let key;
+    try {
+      key = token.startsWith("'") ? token.slice(1, -1) : JSON.parse(token.replace(/\\U0000([0-9a-f]{4})/gi, '\\u$1'));
+    } catch {
+      return token;
+    }
+    return key === 'al' || key === 'mcp_servers' ? key : token;
+  });
+}
+
+function getMicrosoftAlLauncher(fields, managed) {
+  const command = fields.find((line) => /^\s*command\s*=/.test(line))?.replace(/^\s*command\s*=\s*/, '').trim();
+  const args = fields.find((line) => /^\s*args\s*=/.test(line))?.replace(/^\s*args\s*=\s*/, '').trim();
+  const stockArgs = /^\[\s*(['"])launchmcpserver\1\s*,\s*(['"])--transport\2\s*,\s*(['"])stdio\3\s*,?\s*\]$/;
+  if (!command || !stockArgs.test(args || '')) return undefined;
+  let commandPath;
+  try {
+    commandPath = /^'[^']+'$/.test(command) ? command.slice(1, -1) : JSON.parse(command);
+  } catch {
+    return undefined;
+  }
+  const stockPath = /[\\/]ms-dynamics-smb\.al-\d+(?:\.\d+)+(?:-[a-z\d-]+)?[\\/]bin[\\/](?:[a-z\d-]+[\\/])?altool(?:\.exe)?$/i;
+  const absolute = typeof commandPath === 'string' && (path.posix.isAbsolute(commandPath) || path.win32.isAbsolute(commandPath));
+  return absolute && (managed || stockPath.test(commandPath)) ? commandPath : undefined;
+}
 
 function updateCodexMcpConfigContent(content, values) {
   const normalizedContent = content || '';
@@ -191,7 +305,9 @@ module.exports = {
   classifyCodexMcpConfiguration,
   getCodexMcpConfiguredServerPath,
   isRecognizedVersionedServerPath,
+  reconcileMicrosoftAlMcpConfig,
   removeCodexMcpConfigContent,
+  removeManagedMicrosoftAlMcpConfig,
   resolveCodexMcpIntegrationState,
   runCodexMcpIntegrationTransition,
   updateCodexMcpConfigContent

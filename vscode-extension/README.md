@@ -139,6 +139,10 @@ Automatic maintenance is disabled while running an Extension Development Host so
 
 Run `BC Dev Toolset: Disable Codex MCP Integration` to opt out and remove the extension-managed MCP entry and global instructions.
 
+When Codex integration is enabled, the Toolset also registers the standalone Microsoft AL MCP server as `al` if the installed AL Language extension provides a compatible ALTool launcher. The Toolset refreshes its unchanged registration after AL Language updates. Configure Codex MCP Integration can also repair the standard launcher entry from a missing version of AL Language. Custom entries are preserved. Run Disable Codex MCP Integration to remove the managed entries and stop maintenance. The Microsoft AL tools available to GitHub Copilot inside VS Code are supplied by the AL Language extension.
+
+The standalone server starts without a project. In a new Codex session, use `al_addproject` with the path to the folder containing the AL project's `app.json` before using its project tools.
+
 The Codex MCP server uses the VS Code terminal bridge belonging to the current workspace for PowerShell-backed operations. Multiple VS Code windows are supported concurrently: each extension host publishes an isolated, authenticated instance, and a Codex MCP process binds once to the live instance that owns its startup working directory. Keep the BC Dev Toolset extension active in each workspace where Codex should run operations in that window's visible terminal. A request whose workspace or bridge identity does not match is rejected instead of being routed to another window.
 
 ## Other prerequisites
@@ -284,7 +288,7 @@ OnPrem Dev publishing uses `server`, the developer-services `port`, `serverInsta
 | Operation | Description |
 | --- | --- |
 | `Show MCP status` | Shows the extension MCP API, server, protocol/instance identity, bound workspace, terminal bridge, and runtime status. Authentication tokens are never displayed. |
-| `Configure Codex MCP integration` | Enables automatic maintenance, adds or updates the BC Dev Toolset MCP server entry in Codex configuration, and adds managed global Codex instructions. |
+| `Configure Codex MCP integration` | Enables automatic maintenance, configures the BC Dev Toolset and available Microsoft AL MCP servers in Codex, and adds managed global Codex instructions. |
 | `Disable Codex MCP integration` | Disables automatic maintenance and removes the extension-managed Codex MCP entry and global instructions. |
 
 ## Settings

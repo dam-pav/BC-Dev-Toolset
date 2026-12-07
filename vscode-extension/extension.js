@@ -7,7 +7,9 @@ const os = require('os');
 const vscode = require('vscode');
 const {
   classifyCodexMcpConfiguration,
+  reconcileMicrosoftAlMcpConfig,
   removeCodexMcpConfigContent,
+  removeManagedMicrosoftAlMcpConfig,
   resolveCodexMcpIntegrationState,
   runCodexMcpIntegrationTransition,
   updateCodexMcpConfigContent
@@ -1164,14 +1166,18 @@ async function showMcpStatus() {
 async function configureCodexMcp() {
   const result = await queueCodexMcpReconciliation(extensionContext, { force: true, forceEnabled: true });
   if (!result || !result.enabled || result.error) {
-    return;
+    return false;
   }
 
   const message = result.settingError
     ? `Codex MCP configuration is current at ${result.configPath}, but VS Code could not save the automatic maintenance setting. Reload the VS Code window so the migration can retry.`
-    : `Codex MCP configuration is enabled and current at ${result.configPath}. Codex global instructions are current at ${result.agentsPath}. Restart Codex to load the BC Dev Toolset MCP server.`;
-  writeOutput(message);
-  await (result.settingError ? vscode.window.showWarningMessage(message) : vscode.window.showInformationMessage(message));
+    : `Codex MCP configuration is enabled and current at ${result.configPath}. Codex global instructions are current at ${result.agentsPath}. Restart Codex to load the configured MCP servers.`;
+  const notice = result.microsoftAlWarning ? `${message} ${result.microsoftAlWarning}` : message;
+  writeOutput(notice);
+  await (result.settingError || result.microsoftAlWarning
+    ? vscode.window.showWarningMessage(notice)
+    : vscode.window.showInformationMessage(notice));
+  return !result.settingError;
 }
 
 async function disableCodexMcp() {
@@ -1184,14 +1190,26 @@ async function disableCodexMcp() {
     return;
   }
 
-  const configPath = getCodexConfigPath();
-  const existingContent = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
-  const expectedServerPath = path.join(extensionContext.extensionPath, 'mcp-server.js');
-  const configuration = classifyCodexMcpConfiguration(existingContent, expectedServerPath);
-  const canRemoveConfiguration = configuration.status === 'current' || configuration.status === 'stale';
-  const updatedContent = canRemoveConfiguration ? removeCodexMcpConfigContent(existingContent).trimEnd() : existingContent;
-  const normalizedContent = canRemoveConfiguration && updatedContent ? `${updatedContent}\n` : updatedContent;
-  const configChanged = writeFileWithBackupIfChanged(getCodexHomePath(), configPath, normalizedContent);
+  let configChanged;
+  try {
+    const configPath = getCodexConfigPath();
+    const existingContent = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+    const expectedServerPath = path.join(extensionContext.extensionPath, 'mcp-server.js');
+    const configuration = classifyCodexMcpConfiguration(existingContent, expectedServerPath);
+    const canRemoveConfiguration = configuration.status === 'current' || configuration.status === 'stale';
+    const withoutMicrosoftAl = removeManagedMicrosoftAlMcpConfig(existingContent);
+    const updatedContent = canRemoveConfiguration ? removeCodexMcpConfigContent(withoutMicrosoftAl).trimEnd() : withoutMicrosoftAl;
+    const normalizedContent = canRemoveConfiguration && updatedContent ? `${updatedContent}\n` : updatedContent;
+    configChanged = writeFileWithBackupIfChanged(getCodexHomePath(), configPath, normalizedContent, existingContent);
+  } catch (error) {
+    const detail = error.code === 'CODEX_CONFIG_CHANGED'
+      ? error.message
+      : `The Toolset could not update the Codex configuration${formatCodexMcpFailureStatus(error)}. Check the configuration file and its folder permissions, then rerun Disable Codex MCP Integration.`;
+    const message = `Codex MCP integration could not be disabled. ${detail}`;
+    writeOutput(message);
+    await vscode.window.showWarningMessage(message);
+    return false;
+  }
   const agentsResult = removeCodexGlobalAgentsInstructions();
   let settingError;
   try {
@@ -1208,6 +1226,7 @@ async function disableCodexMcp() {
       : 'BC Dev Toolset Codex MCP integration is disabled.';
   writeOutput(message);
   await (settingError ? vscode.window.showWarningMessage(message) : vscode.window.showInformationMessage(message));
+  return !settingError;
 }
 
 function queueCodexMcpReconciliation(context, options = {}) {
@@ -1263,7 +1282,7 @@ async function reconcileCodexMcpConfiguration(context, options = {}) {
 
   try {
     const result = await runCodexMcpIntegrationTransition(integrationState, {
-      applyConfiguration: () => applyCodexMcpConfiguration(context),
+      applyConfiguration: () => applyCodexMcpConfiguration(context, { repairStaleMicrosoftAl: options.forceEnabled === true }),
       persistSetting: setCodexMcpIntegrationSetting,
       completeMigration: () => context.globalState.update(migrationKey, true)
     });
@@ -1288,7 +1307,7 @@ async function reconcileCodexMcpConfiguration(context, options = {}) {
   }
 }
 
-async function applyCodexMcpConfiguration(context) {
+async function applyCodexMcpConfiguration(context, { repairStaleMicrosoftAl } = {}) {
   const toolsetPath = await resolveToolsetRuntimePath();
   if (!toolsetPath) {
     throw new Error('BC Dev Toolset runtime could not be resolved.');
@@ -1299,21 +1318,88 @@ async function applyCodexMcpConfiguration(context) {
     throw new Error(`BC Dev Toolset MCP server was not found at ${mcpServerPath}.`);
   }
 
+  const alExtension = vscode.extensions.getExtension('ms-dynamics-smb.al');
+  let alLauncherPath;
+  let availabilityReason = 'The Microsoft AL Language extension is missing.';
+  if (alExtension) {
+    try {
+      alLauncherPath = discoverAlTool(alExtension.extensionPath, { requireMcp: true });
+    } catch (error) {
+      availabilityReason = describeMicrosoftAlLauncherFailure(error);
+    }
+  }
   const configPath = getCodexConfigPath();
   const existingContent = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
-  const updatedContent = updateCodexMcpConfigContent(existingContent, {
+  let repairWarning;
+  const microsoftAl = reconcileMicrosoftAlMcpConfig(existingContent, {
+    launcherPath: alLauncherPath,
+    isStaleStockPath: repairStaleMicrosoftAl && alLauncherPath
+      ? (candidate) => {
+          try {
+            return isMissingStockAlExtension(candidate, alExtension.extensionPath);
+          } catch (error) {
+            const status = formatCodexMcpFailureStatus(error);
+            repairWarning = `The existing Microsoft AL MCP registration was preserved because its previous installation could not be inspected${status}. Check the launcher path and folder permissions in the Codex configuration, then rerun Configure Codex MCP Integration.`;
+            return false;
+          }
+        }
+      : undefined
+  });
+  const updatedContent = updateCodexMcpConfigContent(microsoftAl.content, {
     mcpServerPath,
     toolsetPath,
     bridgeStateDirectory: getMcpBridgeStateDirectory(context)
   });
-  const configChanged = writeFileWithBackupIfChanged(getCodexHomePath(), configPath, updatedContent);
+  const configChanged = writeFileWithBackupIfChanged(getCodexHomePath(), configPath, updatedContent, existingContent);
   const agentsResult = ensureCodexGlobalAgentsInstructions();
+  const microsoftAlWarning = microsoftAl.status === 'unavailable'
+    ? `Microsoft AL MCP is unavailable. ${availabilityReason} Update or reinstall the Microsoft AL Language extension, reload VS Code, and rerun Configure Codex MCP Integration.`
+    : repairWarning;
+  if (microsoftAlWarning && !repairStaleMicrosoftAl) writeOutput(microsoftAlWarning);
   return {
     enabled: true,
     changed: configChanged || agentsResult.changed,
     configPath,
-    agentsPath: agentsResult.path
+    agentsPath: agentsResult.path,
+    microsoftAlWarning
   };
+}
+
+function formatCodexMcpFailureStatus(error) {
+  const status = /^[A-Z][A-Z0-9_]{0,40}$/.test(error.code || '') ? error.code
+    : Number.isSafeInteger(error.status) ? `exit ${error.status}` : '';
+  return status ? ` (${status})` : '';
+}
+
+function describeMicrosoftAlLauncherFailure(error) {
+  const knownReasons = {
+    ENOENT: 'The bundled ALTool executable was not found',
+    ALTOOL_MCP_UNSUPPORTED: 'The bundled ALTool does not expose the launchmcpserver command',
+    ETIMEDOUT: 'The ALTool check timed out',
+    EACCES: 'Access to the ALTool installation was denied',
+    EPERM: 'Access to the ALTool installation was denied'
+  };
+  const reason = Object.hasOwn(knownReasons, error.code)
+    ? knownReasons[error.code] : 'The Toolset could not verify the bundled ALTool launcher';
+  return `${reason}${formatCodexMcpFailureStatus(error)}.`;
+}
+
+function isMissingStockAlExtension(candidate, installedExtensionPath) {
+  const installedRoot = authorizeRoot(installedExtensionPath, 'Microsoft AL extension root');
+  const extensionsRoot = path.dirname(installedRoot);
+  const relative = path.relative(extensionsRoot, candidate);
+  const [installationName] = relative.split(path.sep);
+  if (!/^ms-dynamics-smb\.al-\d+(?:\.\d+)+(?:-[a-z\d-]+)?$/i.test(installationName)) return false;
+  const installation = resolveWithinRoot(extensionsRoot, installationName);
+  // The registration's executable must belong to this versioned sibling installation.
+  assertWithinRoot(installation, candidate);
+  try {
+    fs.lstatSync(installation); // nosemgrep -- checks only an authorized direct child of the active extensions directory
+    return false;
+  } catch (error) {
+    if (error.code === 'ENOENT') return true;
+    throw error;
+  }
 }
 
 function getCodexMcpIntegrationSetting() {
@@ -1358,11 +1444,19 @@ function getTimestampForFileName() {
   return new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-');
 }
 
-function writeFileWithBackupIfChanged(authorizedRoot, filePath, content) {
+function writeFileWithBackupIfChanged(authorizedRoot, filePath, content, expectedContent) {
   const validatedPath = assertWithinRoot(authorizedRoot, filePath);
   const currentContent = fs.existsSync(validatedPath) ? fs.readFileSync(validatedPath, 'utf8') : ''; // nosemgrep -- containment checked
   if (currentContent === content) {
     return false;
+  }
+  function concurrentUpdateError() {
+    return Object.assign(new Error('Codex configuration changed during the operation. The Toolset did not replace it. Rerun the Codex MCP integration command after the other update finishes.'), {
+      code: 'CODEX_CONFIG_CHANGED'
+    });
+  }
+  if (expectedContent !== undefined && expectedContent !== currentContent) {
+    throw concurrentUpdateError();
   }
 
   fs.mkdirSync(path.dirname(validatedPath), { recursive: true }); // nosemgrep -- validated path is within authorizedRoot
@@ -1374,6 +1468,10 @@ function writeFileWithBackupIfChanged(authorizedRoot, filePath, content) {
   const temporaryPath = assertWithinRoot(authorizedRoot, `${validatedPath}.${process.pid}.${Date.now()}.tmp`);
   try {
     fs.writeFileSync(temporaryPath, content, 'utf8'); // nosemgrep -- containment checked
+    if (expectedContent !== undefined) {
+      const latestContent = fs.existsSync(validatedPath) ? fs.readFileSync(validatedPath, 'utf8') : ''; // nosemgrep -- containment checked
+      if (latestContent !== currentContent) throw concurrentUpdateError();
+    }
     fs.renameSync(temporaryPath, validatedPath); // nosemgrep -- both paths share authorizedRoot
   } catch (error) {
     if (fs.existsSync(temporaryPath)) { // nosemgrep -- containment checked
@@ -2279,7 +2377,7 @@ async function runOperation() {
     return;
   }
 
-  await executeOperation(pickedOperation.operation, toolsetPath);
+  return executeOperation(pickedOperation.operation, toolsetPath);
 }
 
 async function runOperationById(operationId) {
@@ -2294,7 +2392,7 @@ async function runOperationById(operationId) {
     return;
   }
 
-  await executeOperation(operation, toolsetPath);
+  return executeOperation(operation, toolsetPath);
 }
 
 async function runOperationByIdForMcp(operationId, options = {}) {
@@ -2378,13 +2476,11 @@ async function executeOperation(operation, toolsetPath) {
   }
 
   if (operation.command === 'configureCodexMcp') {
-    await configureCodexMcp();
-    return;
+    return configureCodexMcp();
   }
 
   if (operation.command === 'disableCodexMcp') {
-    await disableCodexMcp();
-    return;
+    return disableCodexMcp();
   }
 
   if (operation.command === 'configureMcpTools') {
