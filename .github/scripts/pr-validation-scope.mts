@@ -145,9 +145,9 @@ async function requestActionsJson(endpoint: string): Promise<unknown> {
   if (process.env.GITHUB_API_URL !== 'https://api.github.com') {
     throw new ActionsRequestError('unexpected GitHub API origin');
   }
-  // Send the Actions token only to GitHub's fixed public REST API origin.
+  // The HTTPS origin is fixed, the repository and Actions endpoint values are validated, and redirects are rejected.
   const target = `https://api.github.com/repos/${repository}/${endpoint}`;
-  const response = await fetch(target, {
+  const response = await fetch(target, { // nosemgrep: rules_lgpl_javascript_ssrf_rule-node-ssrf
     headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28' },
     redirect: 'error',
     signal: AbortSignal.timeout(10_000),

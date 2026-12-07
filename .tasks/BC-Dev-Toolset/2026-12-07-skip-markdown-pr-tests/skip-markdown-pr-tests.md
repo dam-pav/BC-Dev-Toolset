@@ -2,7 +2,7 @@
 
 ## Status
 
-[UAT revision 1](skip-markdown-pr-tests_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT confirmed.” Plan revision 1 was approved in the reply “proceed.” The initial implementation is pushed. [Pull request #196](https://github.com/dam-pav/BC-Dev-Toolset/pull/196) is open and the Codacy repair commit and push are approved.
+[UAT revision 1](skip-markdown-pr-tests_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT confirmed.” Plan revision 1 was approved in the reply “proceed.” The initial implementation and API-origin repair are pushed. [Pull request #196](https://github.com/dam-pav/BC-Dev-Toolset/pull/196) is open and the commit and push of the annotation for the remaining Codacy finding are approved.
 
 ## Objective
 
@@ -36,4 +36,6 @@ One phase. Use worktree `C:/Projekti/DAM-PAV/BC-Dev-Toolset`, base `origin/main`
 - On PR #196, both workflows uploaded the expected unexpired PR/base/attempt validation artifact on version-bump head `578ec4e`. Local full validation on that head passed with 955 tests and two existing Windows file-symlink skips.
 - Codacy flagged the authenticated API destination and three test fixture file reads. The production repair pins the API origin to GitHub.com and falls back to running validation on mismatches before any request. The test repair consolidates the fixture reads at one contained sink and adds a CLI regression for rejecting unexpected API origins without exposing credentials. The new regression reproduced the issue on `578ec4e` with a network stub and passed after the repair. Independent reviews passed.
 - All 30 focused repair tests passed on Node 22 and 24. Full unfiltered `npm run validate` passed on the staged repair with 958 tests, 956 passing, none failing or cancelled, and two existing Windows file-symlink skips.
-- The requester approved committing `Restrict CI validation lookups to GitHub` and pushing to `origin/fix/skip-markdown-pr-tests` in the reply “commit and push.” Hosted Codacy reanalysis and the Markdown-only follow-up are pending.
+- The requester approved committing `Restrict CI validation lookups to GitHub` and pushing to `origin/fix/skip-markdown-pr-tests` in the reply “commit and push.” The pushed revision is `bb506b22aa5818d1beecb8eae0e8c9454320debd`. Both workflow scope jobs succeeded and uploaded the expected PR/base/attempt evidence.
+- Codacy reanalysis cleared the three file-access findings and continued to flag the authenticated fetch with its generic SSRF rule. The follow-up annotates that call with the single rule ID. The fixed GitHub HTTPS origin, validated request path and redirect rejection remain in place. Independent review passed and all 30 focused tests passed. The exact Codacy rule recognized the annotation in a local Opengrep fixture. Full unfiltered `npm run validate` passed again with 958 tests, 956 passing, none failing or cancelled, and two existing Windows file-symlink skips.
+- The requester approved committing `Annotate validated GitHub API request` and pushing to `origin/fix/skip-markdown-pr-tests` in the reply “commit and push.” Hosted Codacy reanalysis and the Markdown-only follow-up remain pending.
