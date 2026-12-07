@@ -2,7 +2,7 @@
 
 ## Status
 
-[UAT revision 1](local-workspace-symbol-dependencies_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT accepted.” No open business decisions. The requester approved plan revision 1 in the reply “proceed.” The phase passed focused testing, independent review, full regression, and live validation. The approved phase commit is pushed. Pull request, required checks, and delivery to `main` are pending.
+[UAT revision 1](local-workspace-symbol-dependencies_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT accepted.” No open business decisions. The requester approved plan revision 1 in the reply “proceed.” Implementation and acceptance validation are complete. Delivery to `main` is pending through [pull request #195](https://github.com/dam-pav/BC-Dev-Toolset/pull/195).
 
 ## Objective
 
@@ -35,5 +35,7 @@ One phase. Verified repository and worktree `C:/Projekti/DAM-PAV/BC-Dev-Toolset`
 - The build MCP tool was enabled in the isolated VS Code development profile to run UAT-06. The normal VS Code installation and shared MCP binding were left alone.
 - The test agent ran the full unfiltered `npm run validate` from `vscode-extension` on the checked-out task branch with staged source and test inputs. Exit 0, 928 tests, 926 passed, zero failed or cancelled, and two existing cases skipped because Windows file symlinks were unavailable. All seven new dependency cases executed and passed. The staged and executed source and test contents matched.
 - The requester approved the staged commit `Fix symbol downloads for local workspace dependencies` on `fix/local-workspace-symbol-dependencies` and push to `origin/fix/local-workspace-symbol-dependencies` by replying “proceed” to the specific commit and push request. Git confirmed that local HEAD and the remote task branch both point to `40290d91539468bc2ada8c4959ac7456479f5b35`.
-- Independent overall production and test reviews passed on the pushed commit. The existing build fixture also verifies staging fresh workspace packages and an external library in the dependent compiler's isolated cache. GitHub lists no pull request for the branch.
+- Independent overall production and test reviews passed on the pushed commit. The existing build fixture also verifies staging fresh workspace packages and an external library in the dependent compiler's isolated cache.
 - The requester approved committing and pushing this status update in the reply “commit and push.”
+- The branch's build-version workflow advanced the extension to `1.11.23` in `d297589c88fd1886d08601bc08db18083eea16ca`. On that commit, local `npm run validate` passed again with 926 tests passing and two existing Windows file-symlink skips. Both AL compatibility checks, the companion build, Ubuntu validation and packaging, the build-version job, and Codacy passed. The automated Codex review reported no findings and no review threads were open when checked.
+- The requester approved committing and pushing this final task-record update in the reply “commit and push.” The update removes the entry from the unfinished-task index. Verify checks on the final pull request head before declaring the pull request ready.
