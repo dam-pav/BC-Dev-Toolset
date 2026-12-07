@@ -2,7 +2,7 @@
 
 ## Status
 
-[UAT revision 1](skip-markdown-pr-tests_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT confirmed.” Plan revision 1 was approved in the reply “proceed.” Implementation, independent phase reviews, and full local regression passed. The staged phase commit and push are approved.
+[UAT revision 1](skip-markdown-pr-tests_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT confirmed.” Plan revision 1 was approved in the reply “proceed.” Implementation, independent reviews, and full local regression passed. The approved phase commit is pushed. Pull request and hosted verification are pending.
 
 ## Objective
 
@@ -30,4 +30,6 @@ One phase. Use worktree `C:/Projekti/DAM-PAV/BC-Dev-Toolset`, base `origin/main`
 - `actionlint` 1.7.12 passed on all three changed workflows. A repository-wide baseline lint flagged existing expression warnings in the version-bump and stable-release workflows. The Node 22 validation decision script parsed and its command-line entry point returned normal validation for a manual dispatch.
 - Independent production review and test re-review passed. The full unfiltered `npm run validate` from `vscode-extension` on the staged branch exited 0 with 957 tests, 955 passing, none failing or cancelled, and two existing fixture skips because Windows file symlinks are unavailable. All 29 new regressions passed.
 - Hosted PR verification remains pending. The local rename case verifies the validation decision once the workflow is running. A hosted run would also verify GitHub's trigger behavior for a PR consisting solely of a source-to-Markdown rename.
-- The requester approved the staged commit `Skip PR validation for Markdown-only updates` on `fix/skip-markdown-pr-tests` and push to `origin/fix/skip-markdown-pr-tests` by replying “approved” to the specific request. Commit, push, overall review, and pull request status are pending.
+- The requester approved the staged commit `Skip PR validation for Markdown-only updates` on `fix/skip-markdown-pr-tests` and push to `origin/fix/skip-markdown-pr-tests` by replying “approved” to the specific request. Local HEAD and the remote branch both point to `e08df9672dc43173227e566f59396188a27c6714`.
+- Independent overall production and test reviews passed on that commit. There is no pull request for the branch. Hosted follow-up should verify that the evidence artifact is uploaded and found after a successful run and that the expensive jobs are skipped on the next Markdown-only push.
+- The requester approved committing and pushing this status update in the reply “commit and push.”
