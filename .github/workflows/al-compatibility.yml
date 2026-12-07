@@ -7,6 +7,9 @@ on:
       - 'operations/BuildAllApps.ps1'
       - 'common/**'
       - '.github/workflows/al-compatibility.yml'
+      - '.github/workflows/pr-validation-scope.yml'
+      - '.github/scripts/pr-validation-scope.mts'
+      - '!**/*.md'
   schedule:
     - cron: '30 6 * * *'
   workflow_dispatch:
@@ -15,7 +18,16 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    uses: ./.github/workflows/pr-validation-scope.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      workflow_file: al-compatibility.yml
   compatibility:
+    needs: scope
+    if: needs.scope.outputs.run_validation != 'false'
     runs-on: windows-latest
     strategy:
       fail-fast: false

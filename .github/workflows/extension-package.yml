@@ -16,12 +16,24 @@ on:
       - '.github/workflows/latest-extension.yml'
       - '.github/workflows/marketplace-publish.yml'
       - '.github/workflows/publish-stable-release.yml'
+      - '.github/workflows/pr-validation-scope.yml'
+      - '.github/scripts/pr-validation-scope.mts'
+      - '!**/*.md'
 
 permissions:
   contents: read
 
 jobs:
+  scope:
+    uses: ./.github/workflows/pr-validation-scope.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      workflow_file: extension-package.yml
   companion:
+    needs: scope
+    if: needs.scope.outputs.run_validation != 'false'
     uses: ./.github/workflows/build-bc-data.yml
   package:
     needs: companion
