@@ -32,17 +32,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-class ActionsRequestError extends Error {
-  statusCode: number;
-
-  constructor(statusCode: number) {
-    super('GitHub Actions API request failed');
-    this.statusCode = statusCode;
-  }
-}
+class ActionsRequestError extends Error {}
 
 function failedRequestDetail(error: unknown): string {
-  return error instanceof ActionsRequestError ? ` (HTTP ${error.statusCode})` : '';
+  return error instanceof ActionsRequestError ? ` (${error.message})` : '';
 }
 
 export async function determinePrValidation(
@@ -147,19 +140,19 @@ async function requestActionsJson(endpoint: string): Promise<unknown> {
   const repository = process.env.GITHUB_REPOSITORY ?? '';
   const token = process.env.GH_TOKEN;
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || repository.split('/').some(part => part === '.' || part === '..') || !token) {
-    throw new Error('GitHub Actions API configuration is missing or invalid');
+    throw new ActionsRequestError('repository or token configuration is missing or invalid');
   }
-  const apiRoot = new URL(process.env.GITHUB_API_URL ?? '');
-  if (apiRoot.protocol !== 'https:' || apiRoot.username || apiRoot.password || apiRoot.search || apiRoot.hash) {
-    throw new Error('GitHub Actions API URL is invalid');
+  if (process.env.GITHUB_API_URL !== 'https://api.github.com') {
+    throw new ActionsRequestError('unexpected GitHub API origin');
   }
-  const target = `${apiRoot.href.replace(/\/$/, '')}/repos/${repository}/${endpoint}`;
+  // Send the Actions token only to GitHub's fixed public REST API origin.
+  const target = `https://api.github.com/repos/${repository}/${endpoint}`;
   const response = await fetch(target, {
     headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28' },
     redirect: 'error',
     signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok) throw new ActionsRequestError(response.status);
+  if (!response.ok) throw new ActionsRequestError(`HTTP ${response.status}`);
   return response.json();
 }
 

@@ -1,25 +1,25 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { pathToFileURL } = require('node:url');
+const { pathToFileURL, fileURLToPath } = require('node:url');
 const { authorizeRoot, resolveWithinRoot } = require('../path-security');
 
 const repositoryRoot = authorizeRoot(path.resolve(__dirname, '../..'));
+const workflowRoot = resolveWithinRoot(repositoryRoot, '.github', 'workflows');
+function readWorkflowFixture(filename) {
+  const validatedPath = resolveWithinRoot(workflowRoot, filename);
+  // All callers pass fixed repository workflow filenames contained in the authorized workflow root above.
+  return fs.readFileSync(validatedPath, 'utf8'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
+}
 const workflows = {
-  'al-compatibility.yml': fs.readFileSync(
-    resolveWithinRoot(repositoryRoot, '.github/workflows/al-compatibility.yml'), 'utf8'
-  ),
-  'extension-package.yml': fs.readFileSync(
-    resolveWithinRoot(repositoryRoot, '.github/workflows/extension-package.yml'), 'utf8'
-  )
+  'al-compatibility.yml': readWorkflowFixture('al-compatibility.yml'),
+  'extension-package.yml': readWorkflowFixture('extension-package.yml')
 };
 const helperUrl = pathToFileURL(resolveWithinRoot(repositoryRoot, '.github/scripts/pr-validation-scope.mts'));
-const reusableScope = fs.readFileSync(
-  resolveWithinRoot(repositoryRoot, '.github/workflows/pr-validation-scope.yml'), 'utf8'
-);
+const reusableScope = readWorkflowFixture('pr-validation-scope.yml');
 
 for (const [filename, document] of Object.entries(workflows)) {
   test(`${filename} excludes Markdown from cumulative pull request triggers`, () => {
@@ -127,7 +127,7 @@ function gitFixture(t) {
     git(['merge', '--no-ff', '--no-edit', head]);
   }
 
-  return { git, write, commit, merge, before, base };
+  return { git, write, commit, merge, before, base, root, env };
 }
 
 function eventFor(fixture, head, overrides = {}) {
@@ -138,6 +138,50 @@ function eventFor(fixture, head, overrides = {}) {
     ...overrides
   };
 }
+
+test('the decision CLI rejects an unrelated API origin before any authenticated request', t => {
+  const fixture = gitFixture(t);
+  fixture.write('README.md', 'Markdown-only change\n');
+  const head = fixture.commit('Update documentation');
+  fixture.merge(head);
+  const input = eventFor(fixture, head);
+  const unexpectedRequest = 'unexpected-fetch-call';
+  const fetchGuard = `globalThis.fetch = () => {
+    process.stderr.write('${unexpectedRequest}\\n');
+    throw new Error('Tests must not make HTTP requests');
+  };`;
+  const unrelatedApiUrl = 'https://unrelated.example.invalid';
+  const fixtureToken = 'test-secret-must-not-leak';
+  const result = spawnSync(process.execPath, [
+    '--import', `data:text/javascript,${encodeURIComponent(fetchGuard)}`, fileURLToPath(helperUrl)
+  ], {
+    cwd: fixture.root,
+    env: {
+      ...fixture.env,
+      GITHUB_EVENT_NAME: input.eventName,
+      PR_ACTION: input.action,
+      PR_BEFORE: input.before,
+      PR_AFTER: input.after,
+      PR_HEAD: input.head,
+      PR_BASE: input.base,
+      PR_NUMBER: String(input.pullRequestNumber),
+      GITHUB_RUN_ATTEMPT: String(input.runAttempt),
+      VALIDATION_WORKFLOW_FILE: input.workflowFile,
+      GITHUB_REPOSITORY: 'example/repository',
+      GITHUB_API_URL: unrelatedApiUrl,
+      GH_TOKEN: fixtureToken
+    },
+    encoding: 'utf8',
+    timeout: 30_000
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^run_validation=true\r?$/m);
+  assert.doesNotMatch(result.stderr, new RegExp(unexpectedRequest));
+  assert.match(result.stderr, /prior workflow run lookup failed.*unexpected GitHub API origin/i);
+  assert.ok(!result.stderr.includes(unrelatedApiUrl));
+  assert.ok(!result.stderr.includes(fixtureToken));
+});
 
 function mockActions(input, {
   runChanges = {}, artifactChanges = {}, otherRuns = [], runResponse, artifactResponse, runError, artifactError

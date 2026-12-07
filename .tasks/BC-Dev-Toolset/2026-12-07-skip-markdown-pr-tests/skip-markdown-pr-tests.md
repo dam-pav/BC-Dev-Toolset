@@ -2,7 +2,7 @@
 
 ## Status
 
-[UAT revision 1](skip-markdown-pr-tests_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT confirmed.” Plan revision 1 was approved in the reply “proceed.” Implementation, independent reviews, and full local regression passed. The approved phase commit is pushed. Pull request and hosted verification are pending.
+[UAT revision 1](skip-markdown-pr-tests_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT confirmed.” Plan revision 1 was approved in the reply “proceed.” The initial implementation is pushed. [Pull request #196](https://github.com/dam-pav/BC-Dev-Toolset/pull/196) is open and the Codacy repair commit and push are approved.
 
 ## Objective
 
@@ -31,5 +31,9 @@ One phase. Use worktree `C:/Projekti/DAM-PAV/BC-Dev-Toolset`, base `origin/main`
 - Independent production review and test re-review passed. The full unfiltered `npm run validate` from `vscode-extension` on the staged branch exited 0 with 957 tests, 955 passing, none failing or cancelled, and two existing fixture skips because Windows file symlinks are unavailable. All 29 new regressions passed.
 - Hosted PR verification remains pending. The local rename case verifies the validation decision once the workflow is running. A hosted run would also verify GitHub's trigger behavior for a PR consisting solely of a source-to-Markdown rename.
 - The requester approved the staged commit `Skip PR validation for Markdown-only updates` on `fix/skip-markdown-pr-tests` and push to `origin/fix/skip-markdown-pr-tests` by replying “approved” to the specific request. Local HEAD and the remote branch both point to `e08df9672dc43173227e566f59396188a27c6714`.
-- Independent overall production and test reviews passed on that commit. There is no pull request for the branch. Hosted follow-up should verify that the evidence artifact is uploaded and found after a successful run and that the expensive jobs are skipped on the next Markdown-only push.
+- Independent overall production and test reviews passed on that commit. Hosted follow-up should verify that the evidence artifact is uploaded and found after a successful run and that the expensive jobs are skipped on the next Markdown-only push.
 - The requester approved committing and pushing this status update in the reply “commit and push.”
+- On PR #196, both workflows uploaded the expected unexpired PR/base/attempt validation artifact on version-bump head `578ec4e`. Local full validation on that head passed with 955 tests and two existing Windows file-symlink skips.
+- Codacy flagged the authenticated API destination and three test fixture file reads. The production repair pins the API origin to GitHub.com and falls back to running validation on mismatches before any request. The test repair consolidates the fixture reads at one contained sink and adds a CLI regression for rejecting unexpected API origins without exposing credentials. The new regression reproduced the issue on `578ec4e` with a network stub and passed after the repair. Independent reviews passed.
+- All 30 focused repair tests passed on Node 22 and 24. Full unfiltered `npm run validate` passed on the staged repair with 958 tests, 956 passing, none failing or cancelled, and two existing Windows file-symlink skips.
+- The requester approved committing `Restrict CI validation lookups to GitHub` and pushing to `origin/fix/skip-markdown-pr-tests` in the reply “commit and push.” Hosted Codacy reanalysis and the Markdown-only follow-up are pending.
