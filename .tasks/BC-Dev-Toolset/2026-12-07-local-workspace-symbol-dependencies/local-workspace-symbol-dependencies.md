@@ -2,7 +2,7 @@
 
 ## Status
 
-[UAT revision 1](local-workspace-symbol-dependencies_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT accepted.” No open business decisions. The requester approved plan revision 1 in the reply “proceed.” The phase has passed focused testing, independent review, full regression, and live validation. The phase commit and push are approved.
+[UAT revision 1](local-workspace-symbol-dependencies_UAT_2026-12-07.md) was approved on 2026-12-07 by the requester's reply “UAT accepted.” No open business decisions. The requester approved plan revision 1 in the reply “proceed.” The phase passed focused testing, independent review, full regression, and live validation. The approved phase commit is pushed. Pull request, required checks, and delivery to `main` are pending.
 
 ## Objective
 
@@ -11,9 +11,9 @@ Enable the workspace symbol download operation to fetch external dependencies wh
 ## Starting evidence
 
 - The reported workspace file exists at `C:/Projekti/DAM-PAV/XSL in BC/XSL-Management/XSL-Management.code-workspace`.
-- `operations/DownloadWorkspaceSymbols.ps1` plans the downloads and processes each app. `common/WorkspaceSymbols.ps1` adds every declared dependency to the download queue.
+- Before the fix, `operations/DownloadWorkspaceSymbols.ps1` processed the per-app plans and `common/WorkspaceSymbols.ps1` added every declared dependency to the download queue.
 - The source checkout starts on `main`, one commit behind the locally recorded `origin/main`, with a clean working tree before creating this record.
-- The direct BC Dev Toolset MCP tools were absent from tool discovery. Deployment and live validation are pending. Recheck availability before live validation and use the repository's Extension Development Host requirements for development builds.
+- The direct BC Dev Toolset MCP tools were absent from initial session discovery. For live validation, the fixed MCP server was connected to the verified workspace instance in the Extension Development Host.
 
 ## Plan revision 1
 
@@ -34,4 +34,6 @@ One phase. Verified repository and worktree `C:/Projekti/DAM-PAV/BC-Dev-Toolset`
 - `bc_dev_toolset_build_all_apps` returned completed with exit 0 and produced both version `1.0.0.0` packages in dependency order, XSL Management followed by XSL Management Tests. The test manifest was verified byte-for-byte unchanged. No publish operation ran against the reproduction workspace. Both projects contain zero AL source files in the tested workspace, so the live check exercised package resolution and ordering using the current manifests.
 - The build MCP tool was enabled in the isolated VS Code development profile to run UAT-06. The normal VS Code installation and shared MCP binding were left alone.
 - The test agent ran the full unfiltered `npm run validate` from `vscode-extension` on the checked-out task branch with staged source and test inputs. Exit 0, 928 tests, 926 passed, zero failed or cancelled, and two existing cases skipped because Windows file symlinks were unavailable. All seven new dependency cases executed and passed. The staged and executed source and test contents matched.
-- The requester approved the staged commit `Fix symbol downloads for local workspace dependencies` on `fix/local-workspace-symbol-dependencies` and push to `origin/fix/local-workspace-symbol-dependencies` by replying “proceed” to the specific commit and push request. Commit, push, overall review, and pull request status are pending.
+- The requester approved the staged commit `Fix symbol downloads for local workspace dependencies` on `fix/local-workspace-symbol-dependencies` and push to `origin/fix/local-workspace-symbol-dependencies` by replying “proceed” to the specific commit and push request. Git confirmed that local HEAD and the remote task branch both point to `40290d91539468bc2ada8c4959ac7456479f5b35`.
+- Independent overall production and test reviews passed on the pushed commit. The existing build fixture also verifies staging fresh workspace packages and an external library in the dependent compiler's isolated cache. GitHub lists no pull request for the branch.
+- The requester approved committing and pushing this status update in the reply “commit and push.”
