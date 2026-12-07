@@ -1,0 +1,65 @@
+name: Pull request validation scope
+
+on:
+  workflow_call:
+    inputs:
+      workflow_file:
+        description: Caller workflow file used to look up its previous result.
+        required: true
+        type: string
+    outputs:
+      run_validation:
+        description: Run the caller's validation jobs unless this value is false.
+        value: ${{ jobs.scope.outputs.run_validation }}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  scope:
+    name: Decide whether to run validation
+    runs-on: ubuntu-latest
+    outputs:
+      run_validation: ${{ steps.decision.outputs.run_validation }}
+    steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: github.event_name == 'pull_request'
+        with:
+          node-version: '22'
+      - name: Evaluate pull request changes
+        if: github.event_name == 'pull_request'
+        id: decision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_BEFORE: ${{ github.event.before }}
+          PR_AFTER: ${{ github.event.after }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          VALIDATION_WORKFLOW_FILE: ${{ inputs.workflow_file }}
+        run: node .github/scripts/pr-validation-scope.mts >> "$GITHUB_OUTPUT"
+      - name: Write validation scope evidence
+        if: steps.decision.outputs.evidence_name != ''
+        shell: bash
+        run: printf '%s\n' 'Validation scope was determined for this pull request and base.' > "$RUNNER_TEMP/pr-validation-evidence.txt"
+      - name: Save validation scope evidence
+        if: steps.decision.outputs.evidence_name != ''
+        id: evidence
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: ${{ steps.decision.outputs.evidence_name }}
+          path: ${{ runner.temp }}/pr-validation-evidence.txt
+          if-no-files-found: error
+      - name: Report unavailable validation evidence
+        if: steps.decision.outputs.evidence_name != '' && steps.evidence.outcome == 'failure'
+        shell: bash
+        run: echo '::warning::Validation scope evidence could not be uploaded. Inspect the artifact upload step. A later Markdown-only update will run validation if it cannot verify this run.'
