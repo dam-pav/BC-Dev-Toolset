@@ -18,6 +18,8 @@ function discoverAlTool(extensionPath, options = {}) {
     encoding: 'utf8', timeout: probeTimeoutMs, maxBuffer: 1024 * 1024, windowsHide: true
   }));
   const failures = [];
+  let probeCode;
+  let probeStatus;
   const tried = new Set();
 
   function validate(candidate) {
@@ -32,9 +34,19 @@ function discoverAlTool(extensionPath, options = {}) {
       if (!/Microsoft AL CLI tools/i.test(help) || !/\bcompile\b/i.test(help)) {
         throw new Error('Unexpected ALTool help; compile command is unavailable');
       }
+      if (options.requireMcp && !/^\s*launchmcpserver\b/im.test(help)) {
+        throw Object.assign(new Error('ALTool does not provide the launchmcpserver command'), { code: 'ALTOOL_MCP_UNSUPPORTED' });
+      }
+      if (options.requireSymbolPackages && (!/\bCreateSymbolPackage\b/i.test(help) || !/\bGetPackageManifest\b/i.test(help))) {
+        throw Object.assign(new Error('ALTool does not provide the required symbol package commands'), { code: 'ALTOOL_SYMBOL_PACKAGES_UNSUPPORTED' });
+      }
       return true;
     } catch (error) {
-      if (error.code !== 'ENOENT') failures.push(`${validatedPath}: ${error.message}`);
+      if (error.code !== 'ENOENT') {
+        failures.push(`${validatedPath}: ${error.message}`);
+        probeCode ??= error.code;
+        probeStatus ??= error.status;
+      }
       return false;
     }
   }
@@ -64,7 +76,10 @@ function discoverAlTool(extensionPath, options = {}) {
   const usable = candidates.sort().filter(validate);
   if (usable.length === 1) return usable[0];
   if (usable.length > 1) throw new Error(`Ambiguous ALTool installation; multiple runnable candidates: ${usable.join(', ')}`);
-  throw new Error(`No compatible ALTool for ${platform} in ${root}. ${failures.join('; ')}`);
+  throw Object.assign(new Error(`No compatible ALTool for ${platform} in ${root}. ${failures.join('; ')}`), {
+    code: failures.length ? probeCode : 'ENOENT',
+    status: probeStatus
+  });
 }
 
 module.exports = { discoverAlTool };

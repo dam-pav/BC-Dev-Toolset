@@ -39,4 +39,9 @@ for (const item of runtimeItems) {
   }
 }
 
+fs.copyFileSync(
+  path.join(extensionRoot, 'optional-al-symbols-mcp.js'),
+  path.join(runtimeRoot, 'common', 'optional-al-symbols-mcp.js')
+);
+
 console.log(`Prepared bundled runtime at ${runtimeRoot}`);

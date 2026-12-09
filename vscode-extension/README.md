@@ -33,6 +33,8 @@ Run `BC Dev Toolset: Install prerequisites`.
 
 Use this to prepare the workstation for the toolset. This operation is intended to install the main external requirements used by the toolkit.
 
+Choose the optional AL Dependency MCP Server if you want to search compiled AL symbols from GitHub Copilot or Codex. See [Optional AL Dependency MCP Server](#optional-al-dependency-mcp-server).
+
 ### 2. Initialize workspace
 
 Run `BC Dev Toolset: Initialize Workspace`. The PowerShell operation asks for the workspace name when a workspace file needs to be created; the opened folder name is suggested by default. MCP clients can supply `workspaceName` directly or answer the `initializeWorkspace.workspaceName` prompt. Initialization adds the workspace root under the workspace name and coordinates every discovered AL app as a workspace folder. It also adds each nested app path to `files.exclude` so it is not duplicated beneath the workspace-root view.
@@ -139,7 +141,21 @@ Automatic maintenance is disabled while running an Extension Development Host so
 
 Run `BC Dev Toolset: Disable Codex MCP Integration` to opt out and remove the extension-managed MCP entry and global instructions.
 
+When Codex integration is enabled, the Toolset also registers the standalone Microsoft AL MCP server as `al` if the installed AL Language extension provides a compatible ALTool launcher. The Toolset refreshes its unchanged registration after AL Language updates. Configure Codex MCP Integration can also repair the standard launcher entry from a missing version of AL Language. Custom entries are preserved. Run Disable Codex MCP Integration to remove the managed entries and stop maintenance. The Microsoft AL tools available to GitHub Copilot inside VS Code are supplied by the AL Language extension.
+
+The standalone server starts without a project. In a new Codex session, use `al_addproject` with the path to the folder containing the AL project's `app.json` before using its project tools.
+
 The Codex MCP server uses the VS Code terminal bridge belonging to the current workspace for PowerShell-backed operations. Multiple VS Code windows are supported concurrently: each extension host publishes an isolated, authenticated instance, and a Codex MCP process binds once to the live instance that owns its startup working directory. Keep the BC Dev Toolset extension active in each workspace where Codex should run operations in that window's visible terminal. A request whose workspace or bridge identity does not match is rejected instead of being routed to another window.
+
+### Optional AL Dependency MCP Server
+
+Stefan Maron created the AL Dependency MCP Server (`al-symbols-mcp`). [Original GitHub repository](https://github.com/StefanMaron/AL-Dependency-MCP-Server)
+
+Run **BC Dev Toolset: Install prerequisites** and choose the optional server. The operation reuses a compatible global `al-mcp-server` npm installation or installs version 2.5.0, then connects it to GitHub Copilot in VS Code for your user account. Open VS Code normally and let the operation request elevation for the core prerequisites. The optional npm and Copilot setup runs under your regular account. Rerun the optional step after an AL Language update to refresh the managed Copilot launcher, or after resolving a Copilot setup failure. It can reuse the package already installed.
+
+Run **Configure Codex MCP Integration** to register the installed server as `al-symbols-mcp` for Codex. Both clients use the installed package and the bundled Microsoft ALTool for symbol extraction. The managed launcher checks ALTool at startup and stops if the executable is missing when a request arrives. Existing manual registrations are preserved.
+
+Start a new client session and ask it to call `al_packages` with `action: "load"` and the absolute path to the app's package cache. Set `autoDiscover: false` to load a specific cache folder directly, then use `al_packages` with `action: "list"` to check the loaded packages.
 
 ## Other prerequisites
 
@@ -275,7 +291,7 @@ OnPrem Dev publishing uses `server`, the developer-services `port`, `serverInsta
 | Operation | Description |
 | --- | --- |
 | `Show BcContainerHelper versions (installed and available)` | Shows the installed and available BcContainerHelper versions. |
-| `Install/Update Prerequisites` | Installs and updates the main prerequisites used by the toolset, including BcContainerHelper, Node.js, @microsoft/bc-replay and its matching Playwright browsers, .NET SDK 9/10, and MSDyn365BC.AL.Runner. If required Windows container features cannot be enabled, later installation steps are skipped and the operation offers to open the guarded uninstall flow. |
+| `Install/Update Prerequisites` | Installs and updates the main prerequisites used by the toolset, including BcContainerHelper, Node.js, @microsoft/bc-replay and its matching Playwright browsers, .NET SDK 9/10, and MSDyn365BC.AL.Runner. Offers the optional AL Dependency MCP Server and connects it to GitHub Copilot when selected. If required Windows container features cannot be enabled, later installation steps are skipped and the operation offers to open the guarded uninstall flow. |
 | `Uninstall Prerequisites` | Detects Docker Engine, BC Replay, AL Runner, Node.js, Git, BcContainerHelper, and Windows container features, then asks separately before removing each component. Every prompt defaults to keeping the component installed. The shared .NET SDK is retained. |
 | `Install/Update Microsoft PowerShell` | Updates the Windows PowerShell installation used for the toolkit setup flow. |
 
@@ -284,7 +300,7 @@ OnPrem Dev publishing uses `server`, the developer-services `port`, `serverInsta
 | Operation | Description |
 | --- | --- |
 | `Show MCP status` | Shows the extension MCP API, server, protocol/instance identity, bound workspace, terminal bridge, and runtime status. Authentication tokens are never displayed. |
-| `Configure Codex MCP integration` | Enables automatic maintenance, adds or updates the BC Dev Toolset MCP server entry in Codex configuration, and adds managed global Codex instructions. |
+| `Configure Codex MCP integration` | Enables automatic maintenance, configures the BC Dev Toolset and available Microsoft AL MCP servers in Codex, and adds managed global Codex instructions. |
 | `Disable Codex MCP integration` | Disables automatic maintenance and removes the extension-managed Codex MCP entry and global instructions. |
 
 ## Settings

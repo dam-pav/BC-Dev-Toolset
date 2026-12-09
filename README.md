@@ -73,6 +73,7 @@ Your development environment for your current workspace is ready and you can sta
    - installs git
    - installs BcContainerHelper
    - installs Node.js, @microsoft/bc-replay, and its matching Playwright browsers for page script tests
+   - offers the AL Dependency MCP Server as an optional npm package and connects it to GitHub Copilot in VS Code when selected
    - installs .NET SDK 10 when SDK 9/10 is missing, then installs or updates MSDyn365BC.AL.Runner
    - stops before installing later components if the required Windows container features cannot be enabled, and offers an optional guarded cleanup flow
 
@@ -238,6 +239,18 @@ Manually configured clients can use `BCDEVTOOLSET_MCP_TOOL_SETTINGS_SOURCE=bridg
 Codex does not automatically discover MCP servers contributed through the VS Code extension API. Run `BC Dev Toolset: Configure Codex MCP Integration` to add or update the `bc-dev-toolset` MCP server entry in your Codex configuration. The operation enables automatic configuration maintenance and adds managed global Codex instructions so Codex knows to use BC Dev Toolset MCP operations in your AL workspaces. After an extension upgrade, the extension updates the versioned MCP server path on its first activation; restart Codex afterward to load the new server. Run `BC Dev Toolset: Disable Codex MCP Integration` to opt out and remove the managed configuration. You do not need to add these instructions to each AL repository.
 
 The Codex MCP server uses the VS Code terminal bridge belonging to the current workspace for PowerShell-backed operations. Multiple VS Code windows are supported concurrently: each extension host publishes an isolated, authenticated instance, and a Codex MCP process binds once to the live instance that owns its startup working directory. Keep the extension active in each workspace where Codex should run operations in that window's visible terminal. Cross-workspace bridge requests fail closed.
+
+When Codex integration is enabled, the Toolset also registers the standalone Microsoft AL MCP server as `al` if the installed AL Language extension provides a compatible ALTool launcher. The Toolset refreshes its unchanged registration after AL Language updates. Configure Codex MCP Integration can also repair the standard launcher entry from a missing version of AL Language. Custom entries are preserved. Run Disable Codex MCP Integration to remove the managed entries and stop maintenance. The Microsoft AL tools available to GitHub Copilot inside VS Code are supplied by the AL Language extension.
+
+The standalone server starts without a project. In a new Codex session, use `al_addproject` with the path to the folder containing the AL project's `app.json` before using its project tools.
+
+#### Optional AL Dependency MCP Server
+
+Stefan Maron created the AL Dependency MCP Server (`al-symbols-mcp`). [Original GitHub repository](https://github.com/StefanMaron/AL-Dependency-MCP-Server)
+
+Run **BC Dev Toolset: Install prerequisites** and choose the optional AL Dependency MCP Server. The operation reuses a compatible global `al-mcp-server` npm installation or installs version 2.5.0. It connects the installed server to GitHub Copilot for your user account. Open VS Code normally and let the operation request elevation for the core prerequisites. The optional npm and Copilot setup runs under your regular account. Run the optional step again after an AL Language update to refresh the managed Copilot launcher.
+
+For Codex, run **Configure Codex MCP Integration**. It discovers the durable npm installation and registers it as `al-symbols-mcp`. An existing manual entry is preserved. Start a new client session, then ask it to call `al_packages` with `action: "load"` and the absolute path to the app's package cache. Use `autoDiscover: false` to load a known cache folder directly. The server indexes compiled `.app` symbols.
 
 PowerShell-backed operations clear the interactive terminal and display their operation title in an exclamation-mark banner before execution. Non-interactive runs retain earlier output and print the same banner.
 

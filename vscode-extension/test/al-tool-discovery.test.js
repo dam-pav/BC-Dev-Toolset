@@ -123,6 +123,16 @@ test('rejects a tool with an incompatible CLI', t => {
   const root = fixture(t, ['bin/altool.exe']);
   assert.throws(() => discoverAlTool(root, { platform: 'win32', probe: () => 'different tool' }), /Unexpected ALTool help/);
 });
+test('requires a standalone MCP launcher only when discovering ALTool for MCP registration', t => {
+  const root = fixture(t, ['bin/altool.exe', 'bin/win32/altool.exe']);
+  const compileOnly = path.join(root, 'bin', 'altool.exe');
+  const supportsMcp = path.join(root, 'bin', 'win32', 'altool.exe');
+  const probe = candidate => candidate === supportsMcp ? `${help()}\n  launchmcpserver  Launch the AL MCP server` : help();
+
+  assert.equal(discoverAlTool(root, { platform: 'win32', probe }), compileOnly);
+  assert.equal(discoverAlTool(root, { platform: 'win32', probe, requireMcp: true }), supportsMcp);
+  assert.throws(() => discoverAlTool(root, { platform: 'win32', probe: help, requireMcp: true }), /launchmcpserver/);
+});
 test('recovers from an unlaunchable candidate using the runnable fallback', t => {
   const root = fixture(t, ['bin/altool.exe', 'moved/altool.exe']);
   assert.equal(discoverAlTool(root, { platform: 'win32', probe: candidate => {

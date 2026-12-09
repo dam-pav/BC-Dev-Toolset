@@ -2,7 +2,7 @@
   "name": "bc-dev-toolset",
   "displayName": "Business Central Developer's Toolset",
   "description": "Manage your Business Central development environment. Containers, backups, workspaces and more.",
-  "version": "1.11.24",
+  "version": "1.11.25",
   "publisher": "dam-pav",
   "icon": "assets/bc-dev-toolset.logo.png",
   "license": "MIT",
@@ -12,7 +12,7 @@
     "directory": "vscode-extension"
   },
   "scripts": {
-    "validate": "node --check extension.js && node --check bcquality-files.js && node --check bcquality-integration.js && node --check skill-source-diagnostics.js && node --check bcquality-vscode.js && node --check curated-skills-repository.js && node --check curated-skills-auth.js && node --check curated-skills-integration.js && node --check curated-skills-vscode.js && node --check mcp-server.js && node --check mcp-bridge-identity.js && node --check codex-mcp-config.js && node --check mcp-tool-settings.js && node --check configuration-settings.js && node --check settings-migration.js && node --test",
+    "validate": "node --check extension.js && node --check bcquality-files.js && node --check bcquality-integration.js && node --check skill-source-diagnostics.js && node --check bcquality-vscode.js && node --check curated-skills-repository.js && node --check curated-skills-auth.js && node --check curated-skills-integration.js && node --check curated-skills-vscode.js && node --check mcp-server.js && node --check mcp-bridge-identity.js && node --check codex-mcp-config.js && node --check optional-al-symbols-mcp.js && node --check mcp-tool-settings.js && node --check configuration-settings.js && node --check settings-migration.js && node --test",
     "test": "node --test test",
     "prepare:runtime": "node ./build/prepare-runtime-package.js",
     "package": "npm run prepare:runtime && npx @vscode/vsce package --no-dependencies",
@@ -1087,7 +1087,7 @@
             "type": "boolean",
             "scope": "machine",
             "default": false,
-            "description": "Automatically keep the opted-in BC Dev Toolset entry in the global Codex MCP configuration synchronized with this extension installation. The Configure Codex MCP Integration command enables this setting."
+            "description": "Automatically keep Toolset-managed BC Dev Toolset and available Microsoft AL MCP server entries in the global Codex configuration synchronized with the installed extensions. The Configure Codex MCP Integration command enables this setting."
           },
           "bcDevToolset.shortcuts": {
             "type": "string",
