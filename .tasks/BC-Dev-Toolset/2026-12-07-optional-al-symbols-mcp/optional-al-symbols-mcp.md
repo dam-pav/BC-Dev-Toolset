@@ -1,12 +1,11 @@
 # AL MCP setup for Codex and GitHub Copilot
 
 - **Objective** Add optional installation and registration for the AL Dependency MCP Server. Register and maintain the standalone Microsoft AL MCP Server bundled with AL Language when the Toolset's Codex integration is enabled.
-- **Status** Both implementation phases passed local validation and were pushed. Pull request [#197](https://github.com/dam-pav/BC-Dev-Toolset/pull/197) is open. The first review follow-up was approved for commit and push.
+- **Status** Complete. Pull request [#197](https://github.com/dam-pav/BC-Dev-Toolset/pull/197) was merged into `main` as `f4d4c7b` on 2026-12-09.
 - **UAT** [AL MCP setup, revision 4](optional-al-symbols-mcp_UAT_2026-12-07.md)
 - **UAT approval** The requester replied “proceed” on 2026-12-07 immediately after being asked to approve revision 4.
 - **Plan approval** The requester replied “proceed” on 2026-12-07 immediately after being asked to confirm implementation plan revision 1.
 - **Worktree** `C:/Projekti/DAM-PAV/BC-Dev-Toolset` on `dam-pav/al-mcp-registration`, based on `main` at `fd3466f`; intended destination `origin/dam-pav/al-mcp-registration`.
-- **Phase and next action** Push the approved review fixes, resolve the addressed review thread, and verify checks on the resulting PR head.
 
 The current Codex command maintains the `bc-dev-toolset` entry. The existing `al-symbols-mcp` registration on this machine launches an npm package through `npx`. The proposed prerequisite provides a durable installation users can discover without relying on npm's transient execution cache.
 
@@ -73,3 +72,5 @@ Use the full extension validation suite each phase. Exercise install and failure
 - Fixed the guarded launch diagnostics, used static TOML matching and fixed configuration keys, and documented containment at individual validated filesystem sinks. Regression coverage verifies package removal, missing or inaccessible ALTool, timeouts, and distinct Windows privilege failures. Forty-six focused tests passed. Independent production and test re-reviews found no remaining local blockers.
 - The full unfiltered `npm run validate` run from `vscode-extension` passed on the staged follow-up with 990 passing, zero failing, and two existing Windows file-symlink skips.
 - **Commit confirmation** The requester replied “commit and push” after the staged review fixes and their validation were presented. Approved message is `fix: address AL MCP review findings`; intended destination is `origin/dam-pav/al-mcp-registration`.
+- Review fixes were pushed in `ce7f613`. GitHub verified the launcher review thread as resolved. At that head, all eight checks passed, including Codacy with zero new findings, both AL compatibility jobs, the companion build, and the Ubuntu package job.
+- The task-record closeout removes this task from the unfinished-task list and retains this record on `main`.
