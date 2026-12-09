@@ -1,12 +1,12 @@
 # AL MCP setup for Codex and GitHub Copilot
 
 - **Objective** Add optional installation and registration for the AL Dependency MCP Server. Register and maintain the standalone Microsoft AL MCP Server bundled with AL Language when the Toolset's Codex integration is enabled.
-- **Status** Phase 1 pushed. Phase 2 commit and push approved.
+- **Status** Both implementation phases passed validation and were pushed. Pull request and delivery to `main` are pending.
 - **UAT** [AL MCP setup, revision 4](optional-al-symbols-mcp_UAT_2026-12-07.md)
 - **UAT approval** The requester replied “proceed” on 2026-12-07 immediately after being asked to approve revision 4.
 - **Plan approval** The requester replied “proceed” on 2026-12-07 immediately after being asked to confirm implementation plan revision 1.
 - **Worktree** `C:/Projekti/DAM-PAV/BC-Dev-Toolset` on `dam-pav/al-mcp-registration`, based on `main` at `fd3466f`; intended destination `origin/dam-pav/al-mcp-registration`.
-- **Phase and next action** Commit the validated Phase 2 changes and push the approved commit.
+- **Phase and next action** Prepare the pull request and verify its checks when requested.
 
 The current Codex command maintains the `bc-dev-toolset` entry. The existing `al-symbols-mcp` registration on this machine launches an npm package through `npx`. The proposed prerequisite provides a durable installation users can discover without relying on npm's transient execution cache.
 
@@ -62,4 +62,4 @@ Use the full extension validation suite each phase. Exercise install and failure
 - Both READMEs now credit Stefan Maron and link to the original AL Dependency MCP Server repository. No production or test source changed after the passing validation.
 - The final independent review of both phases found no blocking issues. It verified that the two registrations are managed independently, existing custom settings are preserved, and runtime synchronization uses revision 81.
 - The final unfiltered `npm run validate` run with both attribution edits exited 0 with 986 passing, zero failing, and two existing Windows file-symlink skips.
-- **Commit confirmation** The requester said “commit and push” after the verified Phase 2 changes and README attribution were staged. The approved commit message is `feat: add optional AL symbol MCP setup`; the intended destination is `origin/dam-pav/al-mcp-registration`.
+- **Commit confirmation and push** The requester said “commit and push” after the verified Phase 2 changes and README attribution were staged. Commit `66fcbd4` (`feat: add optional AL symbol MCP setup`) was pushed to `origin/dam-pav/al-mcp-registration`. The updated tracking ref matched local HEAD.
