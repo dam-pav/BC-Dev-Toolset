@@ -88,6 +88,13 @@ function configureFixture(t, { enabled = false } = {}) {
           if (host.discoveryError) throw host.discoveryError;
           return host.launcherPath;
         } };
+        if (name === './optional-al-symbols-mcp') {
+          return {
+            ...localRequire(name),
+            findInstalledAlSymbolsServer: () => host.optionalServer,
+            registerAlSymbolsWithCopilot: () => assert.fail('Codex configuration tried to register the optional server with Copilot')
+          };
+        }
         if (name === './settings-migration') return { migrateSettingsOnStartup: async () => {} };
         if (name === './bcquality-vscode') return { registerBcQualityIntegration() {} };
         if (name === './curated-skills-vscode') return { registerCuratedSkillsIntegration() {} };
@@ -127,6 +134,29 @@ function configureFixture(t, { enabled = false } = {}) {
     verifyCopilotUnchanged() { assert.equal(fs.readFileSync(copilotFile, 'utf8'), copilotContent); } // nosemgrep -- contained test fixture
   };
 }
+
+test('Configure and Disable Codex MCP detect the installed optional server and leave Copilot unchanged', async t => {
+  const fixture = configureFixture(t);
+  fixture.host.launcherPath = fixture.launcher('18.1.2842859');
+  const commands = await fixture.start();
+  await commands.get('bcDevToolset.configureCodexMcp')();
+  assert.doesNotMatch(fixture.config(), /^\[mcp_servers\.al-symbols-mcp\]$/m);
+
+  fixture.host.optionalServer = {
+    command: 'node',
+    args: [path.join(path.dirname(fixture.host.launcherPath), 'node_modules', 'al-mcp-server', 'dist', 'cli', 'install.js')],
+    env: { AL_CLI_PATH: fixture.host.launcherPath }
+  };
+  await commands.get('bcDevToolset.configureCodexMcp')();
+  await commands.get('bcDevToolset.configureCodexMcp')();
+  assert.equal((fixture.config().match(/^\[mcp_servers\.al-symbols-mcp\]$/gm) || []).length, 1);
+  assert.ok(fixture.config().includes(JSON.stringify(fixture.host.optionalServer.args[0])));
+  assert.match(fixture.config(), /^\[mcp_servers\.al\]$/m);
+
+  await commands.get('bcDevToolset.disableCodexMcp')();
+  assert.doesNotMatch(fixture.config(), /^\[mcp_servers\.al-symbols-mcp\]$/m);
+  fixture.verifyCopilotUnchanged();
+});
 
 test('Configure Codex MCP enables Microsoft AL, startup updates it, and disabling prevents recreation', async t => {
   const fixture = configureFixture(t);

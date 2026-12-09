@@ -7,8 +7,10 @@ const os = require('os');
 const vscode = require('vscode');
 const {
   classifyCodexMcpConfiguration,
+  reconcileAlSymbolsMcpConfig,
   reconcileMicrosoftAlMcpConfig,
   removeCodexMcpConfigContent,
+  removeManagedAlSymbolsMcpConfig,
   removeManagedMicrosoftAlMcpConfig,
   resolveCodexMcpIntegrationState,
   runCodexMcpIntegrationTransition,
@@ -19,6 +21,7 @@ const { readEffectiveToolSettings, readToolSettingsForScope, toolSchemas, toolDe
 const { migrateSettingsOnStartup } = require('./settings-migration');
 const { configurationPrefix, legacyConfigurationPrefix, createConfigurationAccess, affectsToolsetConfiguration } = require('./configuration-settings');
 const { discoverAlTool } = require('./al-tool-discovery');
+const { createAlSymbolsMcpLaunch, findInstalledAlSymbolsServer } = require('./optional-al-symbols-mcp');
 const { assertWithinRoot, authorizeRoot, resolveWithinRoot } = require('./path-security');
 const { registerBcQualityIntegration } = require('./bcquality-vscode');
 const { registerCuratedSkillsIntegration } = require('./curated-skills-vscode');
@@ -48,7 +51,7 @@ const mcpPromptSessionCleanupIntervalMs = 5 * 60 * 1000;
 // Increment when MCP tools or schemas change so VS Code refreshes its cached server definition.
 const mcpServerDefinitionRevision = 49;
 // Increment when bundled runtime content changes without an extension version bump.
-const runtimeToolsetRevision = 80;
+const runtimeToolsetRevision = 81;
 
 const operationsRequiringAlTool = new Set([
   'buildAllApps',
@@ -1172,9 +1175,9 @@ async function configureCodexMcp() {
   const message = result.settingError
     ? `Codex MCP configuration is current at ${result.configPath}, but VS Code could not save the automatic maintenance setting. Reload the VS Code window so the migration can retry.`
     : `Codex MCP configuration is enabled and current at ${result.configPath}. Codex global instructions are current at ${result.agentsPath}. Restart Codex to load the configured MCP servers.`;
-  const notice = result.microsoftAlWarning ? `${message} ${result.microsoftAlWarning}` : message;
+  const notice = [message, result.microsoftAlWarning, result.alSymbolsWarning].filter(Boolean).join(' ');
   writeOutput(notice);
-  await (result.settingError || result.microsoftAlWarning
+  await (result.settingError || result.microsoftAlWarning || result.alSymbolsWarning
     ? vscode.window.showWarningMessage(notice)
     : vscode.window.showInformationMessage(notice));
   return !result.settingError;
@@ -1197,8 +1200,8 @@ async function disableCodexMcp() {
     const expectedServerPath = path.join(extensionContext.extensionPath, 'mcp-server.js');
     const configuration = classifyCodexMcpConfiguration(existingContent, expectedServerPath);
     const canRemoveConfiguration = configuration.status === 'current' || configuration.status === 'stale';
-    const withoutMicrosoftAl = removeManagedMicrosoftAlMcpConfig(existingContent);
-    const updatedContent = canRemoveConfiguration ? removeCodexMcpConfigContent(withoutMicrosoftAl).trimEnd() : withoutMicrosoftAl;
+    const withoutManagedAl = removeManagedAlSymbolsMcpConfig(removeManagedMicrosoftAlMcpConfig(existingContent));
+    const updatedContent = canRemoveConfiguration ? removeCodexMcpConfigContent(withoutManagedAl).trimEnd() : withoutManagedAl;
     const normalizedContent = canRemoveConfiguration && updatedContent ? `${updatedContent}\n` : updatedContent;
     configChanged = writeFileWithBackupIfChanged(getCodexHomePath(), configPath, normalizedContent, existingContent);
   } catch (error) {
@@ -1328,6 +1331,7 @@ async function applyCodexMcpConfiguration(context, { repairStaleMicrosoftAl } = 
       availabilityReason = describeMicrosoftAlLauncherFailure(error);
     }
   }
+  const alSymbols = detectCodexAlSymbolsServer(alExtension);
   const configPath = getCodexConfigPath();
   const existingContent = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
   let repairWarning;
@@ -1345,7 +1349,10 @@ async function applyCodexMcpConfiguration(context, { repairStaleMicrosoftAl } = 
         }
       : undefined
   });
-  const updatedContent = updateCodexMcpConfigContent(microsoftAl.content, {
+  const alSymbolsContent = alSymbols.discoveryFailed
+    ? microsoftAl.content
+    : reconcileAlSymbolsMcpConfig(microsoftAl.content, alSymbols.server).content;
+  const updatedContent = updateCodexMcpConfigContent(alSymbolsContent, {
     mcpServerPath,
     toolsetPath,
     bridgeStateDirectory: getMcpBridgeStateDirectory(context)
@@ -1356,13 +1363,39 @@ async function applyCodexMcpConfiguration(context, { repairStaleMicrosoftAl } = 
     ? `Microsoft AL MCP is unavailable. ${availabilityReason} Update or reinstall the Microsoft AL Language extension, reload VS Code, and rerun Configure Codex MCP Integration.`
     : repairWarning;
   if (microsoftAlWarning && !repairStaleMicrosoftAl) writeOutput(microsoftAlWarning);
+  if (alSymbols.warning && !repairStaleMicrosoftAl) writeOutput(alSymbols.warning);
   return {
     enabled: true,
     changed: configChanged || agentsResult.changed,
     configPath,
     agentsPath: agentsResult.path,
-    microsoftAlWarning
+    microsoftAlWarning,
+    alSymbolsWarning: alSymbols.warning
   };
+}
+
+function detectCodexAlSymbolsServer(alExtension) {
+  let server;
+  try {
+    server = findInstalledAlSymbolsServer();
+  } catch (error) {
+    const status = formatCodexMcpFailureStatus(error);
+    return {
+      discoveryFailed: true,
+      warning: `The Toolset could not verify the installed AL Dependency MCP package${status}. Its existing Codex registration was preserved. Check the global npm package and rerun Configure Codex MCP Integration.`
+    };
+  }
+  if (!server) return {};
+  try {
+    if (!alExtension) throw Object.assign(new Error(), { code: 'AL_EXTENSION_MISSING' });
+    const alToolPath = discoverAlTool(alExtension.extensionPath, { requireSymbolPackages: true });
+    return { server: createAlSymbolsMcpLaunch(server, { alExtensionRoot: alExtension.extensionPath, alToolPath }) };
+  } catch (error) {
+    const status = formatCodexMcpFailureStatus(error);
+    return {
+      warning: `The AL Dependency MCP package is installed, but the verified Microsoft ALTool for symbol extraction is unavailable${status}. Update or repair AL Language, reload VS Code, and rerun Configure Codex MCP Integration.`
+    };
+  }
 }
 
 function formatCodexMcpFailureStatus(error) {
@@ -2617,7 +2650,7 @@ function buildOperationTerminalCommand(operation, toolsetPath, options = {}) {
     ? ` -ValidatedAlToolPath ${quotePowerShellArgument(getValidatedBundledAlToolPath(operation.id))}`
     : '';
 
-  const operationCommand =
+  const operationInvocation =
     `& ${quotePowerShellArgument(bridgePath)}` +
     ` -Operation ${quotePowerShellArgument(operation.id)}` +
     ` -WorkspacePath ${quotePowerShellArgument(workspacePath)}` +
@@ -2625,6 +2658,11 @@ function buildOperationTerminalCommand(operation, toolsetPath, options = {}) {
     localSettingsArguments +
     alToolArguments +
     (options.nonInteractive ? ' -NonInteractive' : '');
+  const operationCommand = operation.id === 'initPrerequisites'
+    ? '$bcDevToolsetPreviousAlSymbolsContext = $env:BCDEVTOOLSET_OPTIONAL_AL_SYMBOLS_CONTEXT; ' +
+      `try { ${buildOptionalAlSymbolsTerminalEnvironment()}${operationInvocation} } ` +
+      'finally { $env:BCDEVTOOLSET_OPTIONAL_AL_SYMBOLS_CONTEXT = $bcDevToolsetPreviousAlSymbolsContext }'
+    : operationInvocation;
 
   const remotingEnvironment = `$env:BCDEVTOOLSET_REMOTING_INPUTS = ${quotePowerShellArgument(options.mcpSessionId && operation.id === 'configureWinRm' ? JSON.stringify(options.remotingInputs || {}) : '')}; `;
   const backupEnvironment = `$env:BCDEVTOOLSET_BACKUP_INPUTS = ${quotePowerShellArgument(options.mcpSessionId && operation.id === 'backupBcDatabases' ? JSON.stringify(options.backupInputs || {}) : '')}; `;
@@ -2661,6 +2699,32 @@ function buildOperationTerminalCommand(operation, toolsetPath, options = {}) {
       : operationCommand);
 
   return { command, powershellExecutable };
+}
+
+function buildOptionalAlSymbolsTerminalEnvironment() {
+  const alExtension = vscode.extensions.getExtension('ms-dynamics-smb.al');
+  let alToolPath;
+  if (alExtension) {
+    try {
+      alToolPath = discoverAlTool(alExtension.extensionPath, { requireSymbolPackages: true });
+    } catch {
+      // The optional setup reports launcher verification failure if selected.
+    }
+  }
+  const globalStorage = extensionContext?.globalStorageUri?.fsPath;
+  const editorProfileRoot = globalStorage ? path.dirname(path.dirname(globalStorage)) : undefined;
+  const context = {
+    initiatingUserSid: null,
+    copilotHome: process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'),
+    workspaceRoot: getWorkspaceBasePath(),
+    editorProfileRoot,
+    alExtensionRoot: alExtension?.extensionPath,
+    alToolPath
+  };
+  const contextJson = quotePowerShellArgument(JSON.stringify(context));
+  return `$bcDevToolsetAlSymbols = ConvertFrom-Json -InputObject ${contextJson}; ` +
+    '$bcDevToolsetAlSymbols.initiatingUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; ' +
+    '$env:BCDEVTOOLSET_OPTIONAL_AL_SYMBOLS_CONTEXT = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $bcDevToolsetAlSymbols -Compress))); ';
 }
 
 function buildMcpCapturedPowerShellCommand(operationCommand, transcriptPath, resultPath) {

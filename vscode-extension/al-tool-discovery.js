@@ -37,6 +37,9 @@ function discoverAlTool(extensionPath, options = {}) {
       if (options.requireMcp && !/^\s*launchmcpserver\b/im.test(help)) {
         throw Object.assign(new Error('ALTool does not provide the launchmcpserver command'), { code: 'ALTOOL_MCP_UNSUPPORTED' });
       }
+      if (options.requireSymbolPackages && (!/\bCreateSymbolPackage\b/i.test(help) || !/\bGetPackageManifest\b/i.test(help))) {
+        throw Object.assign(new Error('ALTool does not provide the required symbol package commands'), { code: 'ALTOOL_SYMBOL_PACKAGES_UNSUPPORTED' });
+      }
       return true;
     } catch (error) {
       if (error.code !== 'ENOENT') {

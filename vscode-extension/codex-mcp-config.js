@@ -5,11 +5,11 @@ const { createHash } = require('node:crypto');
 
 const serverTableName = 'mcp_servers.bc-dev-toolset';
 const environmentTableName = `${serverTableName}.env`;
-const microsoftAlTable = '[mcp_servers.al]';
-const microsoftAlOwner = '# Managed by BC Dev Toolset: Microsoft AL MCP';
+const microsoftAlServer = { name: 'al', owner: 'Microsoft AL MCP', readStockPath: getMicrosoftAlLauncher };
+const alSymbolsServer = { name: 'al-symbols-mcp', owner: 'AL Dependency MCP' };
 
 function reconcileMicrosoftAlMcpConfig(content, { launcherPath, isStaleStockPath } = {}) {
-  const registration = findMicrosoftAlMcpRegistration(content);
+  const registration = findManagedMcpRegistration(content, microsoftAlServer);
   const managed = registration?.managed;
   const canReplace = !managed && launcherPath && registration?.stockPath && isStaleStockPath?.(registration.stockPath);
   if (registration && !managed && !canReplace) {
@@ -19,48 +19,69 @@ function reconcileMicrosoftAlMcpConfig(content, { launcherPath, isStaleStockPath
     return { content: removeManagedMicrosoftAlMcpConfig(content), status: 'unavailable' };
   }
 
-  const fields = [
+  return renderManagedMcpRegistration(content, microsoftAlServer, registration, [
     `command = ${JSON.stringify(launcherPath)}`,
     'args = ["launchmcpserver", "--transport", "stdio"]'
-  ];
-  const section = [microsoftAlTable, getMicrosoftAlOwnershipComment(fields), ...fields];
+  ]);
+}
+
+function reconcileAlSymbolsMcpConfig(content, server) {
+  const registration = findManagedMcpRegistration(content, alSymbolsServer);
+  if (registration && !registration.managed) return { content, status: 'preserved' };
+  if (!server) return { content: removeManagedAlSymbolsMcpConfig(content), status: 'unavailable' };
+  const fields = [`command = ${JSON.stringify(server.command)}`, `args = ${JSON.stringify(server.args)}`];
+  if (server.env?.AL_CLI_PATH) fields.push(`env = { AL_CLI_PATH = ${JSON.stringify(server.env.AL_CLI_PATH)} }`);
+  return renderManagedMcpRegistration(content, alSymbolsServer, registration, fields);
+}
+
+function renderManagedMcpRegistration(content, descriptor, registration, fields) {
+  const section = [`[mcp_servers.${descriptor.name}]`, getMcpOwnershipComment(descriptor, fields), ...fields];
   const newline = content.includes('\r\n') ? '\r\n' : '\n';
   const block = `${section.join(newline)}${newline}`;
   if (registration) {
-    return { content: replaceMicrosoftAlMcpSection(content, registration, block), status: 'managed' };
+    return { content: replaceMcpSection(content, registration, block), status: 'managed' };
   }
   const separator = !content ? '' : content.endsWith(newline) ? newline : newline.repeat(2);
   return { content: `${content}${separator}${block}`, status: 'managed' };
 }
 
 function removeManagedMicrosoftAlMcpConfig(content) {
-  const registration = findMicrosoftAlMcpRegistration(content);
-  return registration?.managed ? replaceMicrosoftAlMcpSection(content, registration, '') : content;
+  return removeManagedMcpRegistration(content, microsoftAlServer);
 }
 
-function replaceMicrosoftAlMcpSection(content, { start, end }, replacement) {
+function removeManagedAlSymbolsMcpConfig(content) {
+  return removeManagedMcpRegistration(content, alSymbolsServer);
+}
+
+function removeManagedMcpRegistration(content, descriptor) {
+  const registration = findManagedMcpRegistration(content, descriptor);
+  return registration?.managed ? replaceMcpSection(content, registration, '') : content;
+}
+
+function replaceMcpSection(content, { start, end }, replacement) {
   return `${content.slice(0, start)}${replacement}${content.slice(end)}`;
 }
 
-function findMicrosoftAlMcpRegistration(content) {
+function findManagedMcpRegistration(content, descriptor) {
   // Blank multiline strings before identifying TOML headers and assignments. Keep offsets intact.
   const structuralContent = content.replace(/#.*$|"""(?:\\[\s\S]|(?!""")[\s\S])*"""|'''(?:(?!''')[\s\S])*'''|"(?:\\.|[^"\r\n])*"|'[^'\r\n]*'/gm,
     (token) => token.startsWith('"""') || token.startsWith("'''") ? token.replace(/[^\r\n]/g, ' ') : token);
   const serverTable = /^\[\s*mcp_servers\s*\]/;
-  const alTable = /^\[\[?\s*mcp_servers\s*\.\s*al(?=\s*[.\]])/;
-  const rootAssignment = /^mcp_servers\s*(?:=|\.\s*al\s*[.=])/;
-  const serverAssignment = /^al\s*[.=]/;
+  const header = `[mcp_servers.${descriptor.name}]`;
+  const namedTable = new RegExp(`^\\[\\[?\\s*mcp_servers\\s*\\.\\s*${descriptor.name}(?=\\s*[.\\]])`);
+  const rootAssignment = new RegExp(`^mcp_servers\\s*(?:=|\\.\\s*${descriptor.name}\\s*[.=])`);
+  const serverAssignment = new RegExp(`^${descriptor.name}\\s*[.=]`);
   let section;
   let conflicting = false;
   let table = '';
 
   for (const match of structuralContent.matchAll(/[^\r\n]+/g)) {
     const rawLine = match[0].trim();
-    const line = normalizeMicrosoftAlTomlKeys(rawLine);
+    const line = normalizeMcpTomlKeys(rawLine, descriptor.name);
     if (line.startsWith('[')) {
       if (section && section.end === undefined) section.end = match.index;
-      if (alTable.test(line)) {
-        if (section || rawLine !== microsoftAlTable) conflicting = true;
+      if (namedTable.test(line)) {
+        if (section || rawLine !== header) conflicting = true;
         else section = { start: match.index };
       }
       table = serverTable.test(line) ? 'servers' : 'other';
@@ -73,25 +94,25 @@ function findMicrosoftAlMcpRegistration(content) {
   const text = content.slice(section.start, section.end ?? content.length);
   const lines = [...text.matchAll(/^[^\r\n]+/gm)];
   const ownership = lines[1]?.[0];
-  const tagged = ownership?.startsWith(`${microsoftAlOwner} `);
+  const tagged = ownership?.startsWith(`# Managed by BC Dev Toolset: ${descriptor.owner} `);
   const lastField = lines.findLast((line) => line[0].trim() && !line[0].trimStart().startsWith('#'));
   const fields = lines.slice(tagged ? 2 : 1, lines.indexOf(lastField) + 1).map((line) => line[0]).filter((line) => line.trim());
-  const managed = tagged && ownership === getMicrosoftAlOwnershipComment(fields);
+  const managed = tagged && ownership === getMcpOwnershipComment(descriptor, fields);
   if (tagged && !managed) return {};
-  const stockPath = lines[0]?.[0] === microsoftAlTable && fields.length === 2 ? getMicrosoftAlLauncher(fields, managed) : undefined;
-  if (!stockPath) return {};
+  const stockPath = !managed && fields.length === 2 ? descriptor.readStockPath?.(fields) : undefined;
+  if (lines[0]?.[0] !== header || (!managed && !stockPath)) return {};
   const end = section.start + lastField.index + lastField[0].length;
   const newline = text.slice(end - section.start).match(/^\r?\n/)?.[0] || '';
   return { start: section.start, end: end + newline.length, managed, stockPath };
 }
 
-function getMicrosoftAlOwnershipComment(fields) {
+function getMcpOwnershipComment(descriptor, fields) {
   // Fingerprint the generated settings so manual edits release Toolset ownership.
   const fingerprint = createHash('sha256').update(fields.join('\n')).digest('hex');
-  return `${microsoftAlOwner} ${fingerprint}`;
+  return `# Managed by BC Dev Toolset: ${descriptor.owner} ${fingerprint}`;
 }
 
-function normalizeMicrosoftAlTomlKeys(line) {
+function normalizeMcpTomlKeys(line, serverName) {
   return line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, (token) => {
     let key;
     try {
@@ -99,11 +120,11 @@ function normalizeMicrosoftAlTomlKeys(line) {
     } catch {
       return token;
     }
-    return key === 'al' || key === 'mcp_servers' ? key : token;
+    return key === serverName || key === 'mcp_servers' ? key : token;
   });
 }
 
-function getMicrosoftAlLauncher(fields, managed) {
+function getMicrosoftAlLauncher(fields) {
   const command = fields.find((line) => /^\s*command\s*=/.test(line))?.replace(/^\s*command\s*=\s*/, '').trim();
   const args = fields.find((line) => /^\s*args\s*=/.test(line))?.replace(/^\s*args\s*=\s*/, '').trim();
   const stockArgs = /^\[\s*(['"])launchmcpserver\1\s*,\s*(['"])--transport\2\s*,\s*(['"])stdio\3\s*,?\s*\]$/;
@@ -116,7 +137,7 @@ function getMicrosoftAlLauncher(fields, managed) {
   }
   const stockPath = /[\\/]ms-dynamics-smb\.al-\d+(?:\.\d+)+(?:-[a-z\d-]+)?[\\/]bin[\\/](?:[a-z\d-]+[\\/])?altool(?:\.exe)?$/i;
   const absolute = typeof commandPath === 'string' && (path.posix.isAbsolute(commandPath) || path.win32.isAbsolute(commandPath));
-  return absolute && (managed || stockPath.test(commandPath)) ? commandPath : undefined;
+  return absolute && stockPath.test(commandPath) ? commandPath : undefined;
 }
 
 function updateCodexMcpConfigContent(content, values) {
@@ -305,8 +326,10 @@ module.exports = {
   classifyCodexMcpConfiguration,
   getCodexMcpConfiguredServerPath,
   isRecognizedVersionedServerPath,
+  reconcileAlSymbolsMcpConfig,
   reconcileMicrosoftAlMcpConfig,
   removeCodexMcpConfigContent,
+  removeManagedAlSymbolsMcpConfig,
   removeManagedMicrosoftAlMcpConfig,
   resolveCodexMcpIntegrationState,
   runCodexMcpIntegrationTransition,

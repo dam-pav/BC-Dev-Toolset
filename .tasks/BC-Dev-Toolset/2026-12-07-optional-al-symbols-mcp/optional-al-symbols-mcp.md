@@ -1,12 +1,12 @@
 # AL MCP setup for Codex and GitHub Copilot
 
 - **Objective** Add optional installation and registration for the AL Dependency MCP Server. Register and maintain the standalone Microsoft AL MCP Server bundled with AL Language when the Toolset's Codex integration is enabled.
-- **Status** Phase 1 awaiting commit confirmation. Phase 2 is pending.
+- **Status** Phase 1 pushed. Phase 2 commit and push approved.
 - **UAT** [AL MCP setup, revision 4](optional-al-symbols-mcp_UAT_2026-12-07.md)
 - **UAT approval** The requester replied “proceed” on 2026-12-07 immediately after being asked to approve revision 4.
 - **Plan approval** The requester replied “proceed” on 2026-12-07 immediately after being asked to confirm implementation plan revision 1.
 - **Worktree** `C:/Projekti/DAM-PAV/BC-Dev-Toolset` on `dam-pav/al-mcp-registration`, based on `main` at `fd3466f`; intended destination `origin/dam-pav/al-mcp-registration`.
-- **Phase and next action** Confirm the staged Phase 1 commit, then push it and begin Phase 2. No phase commit or push has occurred.
+- **Phase and next action** Commit the validated Phase 2 changes and push the approved commit.
 
 The current Codex command maintains the `bc-dev-toolset` entry. The existing `al-symbols-mcp` registration on this machine launches an npm package through `npx`. The proposed prerequisite provides a durable installation users can discover without relying on npm's transient execution cache.
 
@@ -42,4 +42,24 @@ Use the full extension validation suite each phase. Exercise install and failure
 - Before implementation, the Configure and activation tests failed at the missing Microsoft AL registration. Review and targeted regressions then covered neighboring TOML comments, escaped server keys, manually changed launchers, concurrent configuration edits, safe failure diagnostics, and retry. The production re-review found no open defects. The focused command tests passed six of six after the final setting and instructions-preservation assertions.
 - The package manifest parsed successfully. The live Codex and Copilot configuration file hashes matched before and after the integration checks.
 - Independent production and test reviews passed. The test re-review verified failure results, preservation of configuration and global instructions, cleanup, and retry. Both unfiltered `npm run validate` runs from `vscode-extension`, including the independent test agent's run, passed on the staged candidate with 969 passing, two skipped, and zero failing tests. The two existing file-symlink tests skipped because this Windows environment does not provide file symlinks. No phase acceptance test skipped.
-- **Commit confirmation** Pending. Proposed message is `feat: maintain Microsoft AL MCP registration for Codex`; intended push is `origin/dam-pav/al-mcp-registration`.
+- **Commit confirmation and push** The requester replied “proceed” after the staged Phase 1 commit and push were presented. Commit `6892e65` (`feat: maintain Microsoft AL MCP registration for Codex`) was pushed to `origin/dam-pav/al-mcp-registration`.
+
+## Phase 2 progress
+
+- Production and test work were assigned separately on the approved branch. Full regression and reviews are pending.
+- Installed `al-mcp-server@2.5.0` into an isolated npm prefix with lifecycle scripts disabled and verified the version. An initial offline install failed with `ENOTCACHED` because a dependency was absent from the npm cache. The normal install from the registry succeeded.
+- The isolated package started without VS Code or a persistent server process. With the Microsoft extension's bundled ALTool specified, it exposed six tools, loaded seven packages from the test application's symbol cache, and found the Customer table. No live MCP client config was edited.
+- Generated Codex and Copilot registrations agreed on the installed Node command, package entry point, and ALTool path. The generated Copilot definition was exercised via MCP stdio against the isolated npm installation, returning the same seven loaded packages and Customer symbol.
+- Independent review identified that the initial optional step inherited the elevated prerequisites token. The repair keeps npm, package verification, and Copilot registration in the initiating non-elevated terminal after successful core setup. Regression tests will cover that boundary and unsuccessful post-install verification.
+- Review also found that the upstream package can fall back to a global AL executable after an AL Language update invalidates a recorded path. Managed definitions will check the bundled launcher before starting the upstream server and report setup guidance if the launcher is unavailable.
+- The final production review and independent test source review passed. The managed launcher verifies the bundled ALTool at launch and checks it before forwarding MCP input. Copilot saves preserve existing file permissions and reject concurrent updates. The final focused run passed 21 Node tests and all six other prerequisite assertions, including the batch boundary. The PowerShell sidecar harness timed out before its assertions at both bounded attempts while the Windows command host was unusually slow and repeatedly disconnected. The final guarded-server smoke test also timed out in that interval.
+- Phase 2 has not been staged, committed, or pushed. Complete the sidecar check and guarded MCP smoke test, then run full regression before requesting Phase 2 commit confirmation.
+- A minimal noninteractive PowerShell command unrelated to the repository also stalled without output. The isolated Phase 2 tests and package smoke checks did not change live Codex or Copilot settings.
+- On resumption on 2026-12-09, the independent test agent passed all 62 focused tests, including the actual PowerShell sidecar harness covering nine scenarios. The final guarded launcher from generated client settings also passed: six tools discovered, seven packages loaded, and the Customer table found. Both client definitions were checked in an isolated configuration. No live client settings were edited.
+- The first full run on 2026-12-09 reported 984 passed, two failed, and two skipped. The failures were stale runtime-sync fixtures that still expected revision 80. The fixtures now verify an upgrade from revision 80 to 81 and assert exactly one synchronization. Both repaired tests passed independently of full regression, the test-only change passed independent review, and full regression is running on the restaged candidate.
+- The second full run after the fixture repair reported 937 passed, two expected file-symlink skips, and one failure starting the MCP test file. The focused run of that file passed all 49 tests. The unfiltered retry with two workers stalled for more than seven minutes after 33 passing tests and one expected skip. The test agent stopped the owned validation run. No Phase 2 commit or push occurred.
+- The requester asked to retry on 2026-12-09. The test agent ran unfiltered `npm run validate` from `vscode-extension` on the unchanged staged implementation with default workers. It exited 0 with 986 passing, zero failing, and two existing tests skipped because file symlinks are unavailable on this Windows host. No phase acceptance test skipped. The diff check also passed.
+- Both READMEs now credit Stefan Maron and link to the original AL Dependency MCP Server repository. No production or test source changed after the passing validation.
+- The final independent review of both phases found no blocking issues. It verified that the two registrations are managed independently, existing custom settings are preserved, and runtime synchronization uses revision 81.
+- The final unfiltered `npm run validate` run with both attribution edits exited 0 with 986 passing, zero failing, and two existing Windows file-symlink skips.
+- **Commit confirmation** The requester said “commit and push” after the verified Phase 2 changes and README attribution were staged. The approved commit message is `feat: add optional AL symbol MCP setup`; the intended destination is `origin/dam-pav/al-mcp-registration`.
