@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { resolveWithinRoot } = require('../path-security');
+const { assertWithinRoot, resolveWithinRoot } = require('../path-security');
 const { createAlSymbolsMcpLaunch, findInstalledAlSymbolsServer } = require('../optional-al-symbols-mcp');
 const { reconcileAlSymbolsMcpConfig, removeManagedAlSymbolsMcpConfig } = require('../codex-mcp-config');
 const optionalMcpModule = resolveWithinRoot(path.resolve(__dirname, '..'), 'optional-al-symbols-mcp.js');
@@ -58,6 +58,7 @@ function fixture(t) {
   };
   return {
     read, write, resolve, installPackage, server, alToolRelativePath,
+    assertContainedPath: candidate => assertWithinRoot(root, candidate),
     find: () => findInstalledAlSymbolsServer({ getNpmRoot: () => npmRoot, alToolPath }),
     register: (definition = server) => module.exports.registerAlSymbolsWithCopilot({
       server: definition, copilotHome, workspaceRoot, editorProfileRoot
@@ -68,8 +69,10 @@ function fixture(t) {
 test('discovers a durable installed package without executing npm install or npx', async t => {
   const setup = fixture(t);
   assert.equal(await setup.find(), undefined);
-  setup.installPackage();
-  assert.deepEqual(await setup.find(), setup.server);
+  for (const version of ['2.5.0', '2.5.0-beta.1', '2.5.0+build.2']) {
+    setup.installPackage({ version });
+    assert.deepEqual(await setup.find(), setup.server, version);
+  }
 });
 
 test('a package entry point escaping the installation is refused', async t => {
@@ -79,24 +82,24 @@ test('a package entry point escaping the installation is refused', async t => {
   await assert.rejects(async () => setup.find(), /unexpected manifest|entry point|installation/i);
 });
 
-test('a stale Microsoft ALTool path blocks the optional server before it can attempt its own installation', async t => {
-  const setup = fixture(t);
-  setup.installPackage();
-  const marker = setup.resolve('third-party-started');
-  setup.write('node_modules/al-mcp-server/dist/cli/install.js',
-    "require('node:fs').writeFileSync(process.env.BCDEVTOOLSET_OPTIONAL_MCP_FIXTURE_MARKER, 'started');");
-  setup.write(path.join(path.dirname(setup.alToolRelativePath), 'other-installed-file.txt'), 'ALTool removed');
+function runGuardedAlSymbolsMcp(setup, { alToolProbeFailure, privilegeProbeFailure } = {}) {
   const alToolPath = setup.server.env.AL_CLI_PATH;
-  const launch = createAlSymbolsMcpLaunch(await setup.find(), {
+  const npmRoot = setup.resolve('node_modules');
+  const launch = createAlSymbolsMcpLaunch(setup.server, {
     alToolPath,
     alExtensionRoot: path.dirname(path.dirname(alToolPath))
   });
+  let stdout = '';
   let diagnostics = '';
   let launcherCheckAttempted = false;
+  let packageCheckAttempted = false;
+  let upstreamSpawns = 0;
   const module = { exports: {} };
   const processFixture = {
-    ...process, argv: [process.execPath, ...launch.args], env: { ...process.env, ...launch.env }, exitCode: 0,
-    stdin: { isTTY: false }, stdout: { isTTY: false, write: () => assert.fail('Unexpected MCP stdout') },
+    ...process, argv: [process.execPath, ...launch.args], exitCode: 0,
+    platform: privilegeProbeFailure ? 'win32' : process.platform,
+    env: { ...process.env, SystemRoot: setup.resolve('Windows'), ...launch.env },
+    stdin: { isTTY: false }, stdout: { isTTY: false, write: output => { stdout += output; } },
     stderr: { write: output => { diagnostics += output; } }
   };
   const requireFixture = name => {
@@ -104,17 +107,21 @@ test('a stale Microsoft ALTool path blocks the optional server before it can att
       ...fs,
       realpathSync(file) {
         if (file === alToolPath) launcherCheckAttempted = true;
-        return fs.realpathSync(file);
+        if (file === npmRoot) packageCheckAttempted = true;
+        const candidate = setup.assertContainedPath(file);
+        return fs.realpathSync(candidate); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename -- candidate is confined to this test's owned fixture
       }
     };
     if (name === 'node:child_process') return {
       execFileSync(command) {
+        if (command === alToolPath && alToolProbeFailure) throw alToolProbeFailure;
         assert.equal(path.basename(command).toLowerCase(), 'powershell.exe');
+        if (privilegeProbeFailure) throw privilegeProbeFailure;
         return '';
       },
       spawn() {
-        fs.writeFileSync(marker, 'started'); // nosemgrep -- contained test fixture
-        assert.fail('The optional server was launched before verifying ALTool');
+        upstreamSpawns++;
+        throw new Error('The optional server was launched before verifying its prerequisites');
       }
     };
     return optionalMcpRequire(name);
@@ -123,11 +130,75 @@ test('a stale Microsoft ALTool path blocks the optional server before it can att
   vm.runInNewContext(optionalMcpSource, {
     Buffer, process: processFixture, module, require: requireFixture, __filename: optionalMcpModule
   }, { filename: optionalMcpModule });
-  assert.equal(launcherCheckAttempted, true);
   assert.equal(processFixture.exitCode, 1, diagnostics);
-  assert.match(diagnostics, /ALTool|AL Language|prerequisites|Codex/i);
-  assert.doesNotMatch(diagnostics, /Error:|at node:internal|Cannot find module/);
-  assert.equal(fs.existsSync(marker), false); // nosemgrep -- contained test fixture
+  assert.equal(upstreamSpawns, 0);
+  assert.equal(stdout, '');
+  assert.match(diagnostics, /Rerun Install\/Update Prerequisites for Copilot or Configure Codex MCP Integration for Codex/i);
+  assert.doesNotMatch(diagnostics, /Error:|at node:internal|Cannot find module|SENSITIVE_(?:ALTOOL|POWERSHELL)_OUTPUT/i);
+  return { diagnostics, launcherCheckAttempted, packageCheckAttempted };
+}
+
+test('a stale Microsoft ALTool path blocks the optional server and reports how to restore AL Language', t => {
+  const setup = fixture(t);
+  setup.installPackage();
+  setup.write(path.join(path.dirname(setup.alToolRelativePath), 'other-installed-file.txt'), 'ALTool removed');
+  const { diagnostics, launcherCheckAttempted } = runGuardedAlSymbolsMcp(setup);
+
+  assert.equal(launcherCheckAttempted, true);
+  assert.match(diagnostics, /ALTool verification \(ENOENT\)/i);
+  assert.match(diagnostics, /recorded ALTool executable is missing.*repair or update.*AL Language/i);
+  assert.doesNotMatch(diagnostics, /administrator privileges|as a normal user/i);
+});
+
+test('guarded launch reports that the recorded npm package is missing before probing ALTool', t => {
+  const setup = fixture(t);
+  const { diagnostics, launcherCheckAttempted, packageCheckAttempted } = runGuardedAlSymbolsMcp(setup);
+
+  assert.equal(packageCheckAttempted, true);
+  assert.equal(launcherCheckAttempted, false);
+  assert.match(diagnostics, /package discovery \(AL_PACKAGE_MISSING\)/i);
+  assert.match(diagnostics, /recorded AL Dependency MCP package is missing.*restore the global npm installation/i);
+  assert.doesNotMatch(diagnostics, /administrator privileges|as a normal user/i);
+});
+
+for (const [code, recovery] of [
+  ['ETIMEDOUT', /ALTool check timed out.*close any unresponsive ALTool process/i],
+  ['EACCES', /access to the recorded ALTool executable was denied.*check permissions/i]
+]) {
+  test(`guarded launch reports a safe ALTool ${code} failure without forwarding private output`, t => {
+    const setup = fixture(t);
+    setup.installPackage();
+    setup.write(setup.alToolRelativePath, 'mock installed ALTool');
+    const alToolProbeFailure = Object.assign(new Error('SENSITIVE_ALTOOL_OUTPUT'), {
+      code, stderr: 'SENSITIVE_ALTOOL_OUTPUT'
+    });
+    const { diagnostics, launcherCheckAttempted } = runGuardedAlSymbolsMcp(setup, { alToolProbeFailure });
+
+    assert.equal(launcherCheckAttempted, true);
+    assert.ok(diagnostics.includes(`ALTool verification (${code})`));
+    assert.match(diagnostics, recovery);
+    assert.doesNotMatch(diagnostics, /administrator privileges|as a normal user/i);
+  });
+}
+
+test('guarded launch distinguishes confirmed elevation from a failed Windows privilege check before probing the package', t => {
+  const setup = fixture(t);
+  setup.installPackage();
+  for (const [status, recovery] of [
+    [42, /client is running with administrator privileges.*as a normal user/i],
+    [1, /could not verify the Windows access token.*check that Windows PowerShell can start/i]
+  ]) {
+    const privilegeProbeFailure = Object.assign(new Error('SENSITIVE_POWERSHELL_OUTPUT'), {
+      status, stderr: 'SENSITIVE_POWERSHELL_OUTPUT'
+    });
+    const { diagnostics, launcherCheckAttempted, packageCheckAttempted } = runGuardedAlSymbolsMcp(setup, { privilegeProbeFailure });
+
+    assert.equal(packageCheckAttempted, false);
+    assert.equal(launcherCheckAttempted, false);
+    assert.ok(diagnostics.includes(`privilege verification (exit ${status})`));
+    assert.match(diagnostics, recovery);
+    if (status === 1) assert.doesNotMatch(diagnostics, /administrator privileges|as a normal user/i);
+  }
 });
 
 test('Copilot registration adds the installed executable once and preserves adjacent definitions', async t => {
@@ -211,10 +282,15 @@ test('Copilot setup rejects a configuration target outside the authorized direct
   vm.runInNewContext(optionalMcpSource, {
     process, module, require: name => name === 'node:fs' ? {
       ...fs,
-      realpathSync: file => file === configPath ? outsidePath : fs.realpathSync(file),
+      realpathSync(file) {
+        if (file === configPath) return outsidePath;
+        const candidate = setup.assertContainedPath(file);
+        return fs.realpathSync(candidate); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename -- candidate is confined to this test's owned fixture
+      },
       readFileSync(file, ...args) {
         reads.push(file);
-        return fs.readFileSync(file === configPath ? outsidePath : file, ...args); // nosemgrep -- mock reads only from the isolated fixture
+        const candidate = setup.assertContainedPath(file === configPath ? outsidePath : file);
+        return fs.readFileSync(candidate, ...args); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename -- candidate is confined to this test's owned fixture
       }
     } : optionalMcpRequire(name)
   }, { filename: optionalMcpModule });
@@ -365,7 +441,8 @@ test('Windows setup CLI installs the pinned package through the absolute npm CLI
 
 test('Codex optional registration adds and removes only its own installed-package entry', async t => {
   const setup = fixture(t);
-  const source = '[mcp_servers.al]\ncommand = "microsoft-standalone"\n';
+  const source = '[mcp_servers.al]\ncommand = "microsoft-standalone"\n\n' +
+    '[mcp_servers.al-symbols-mcp-shadow]\ncommand = "custom-shadow"\n';
   assert.deepEqual(reconcileAlSymbolsMcpConfig(source, await setup.find()), { content: source, status: 'unavailable' });
   setup.installPackage();
 

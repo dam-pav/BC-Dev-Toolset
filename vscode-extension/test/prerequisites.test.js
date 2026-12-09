@@ -33,7 +33,8 @@ function optionalPrerequisiteFixture(t) {
     write(relative, fs.readFileSync(resolveWithinRoot(repositoryRoot, relative), 'utf8')); // nosemgrep -- fixed source contained by repository root
   }
   const helper = resolveWithinRoot(repositoryRoot, 'common/OptionalAlSymbolsMcp.ps1');
-  write('common/OptionalAlSymbolsMcp.ps1', `${fs.readFileSync(helper, 'utf8')}
+  const helperSource = fs.readFileSync(helper, 'utf8'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename -- fixed helper path is confined to the authorized repository root
+  write('common/OptionalAlSymbolsMcp.ps1', `${helperSource}
     $script:case = $env:BCDEVTOOLSET_OPTIONAL_FIXTURE_CASE
     $script:installed = $script:case -in @('existing', 'copilotFailure')
     $script:installAttempted = $false
@@ -67,7 +68,7 @@ function optionalPrerequisiteFixture(t) {
       if ($script:case -eq 'existing') { return @{ status = 'preserved' } }
       return @{ status = 'added' }
     }
-  `); // nosemgrep -- fixed source contained by repository root
+  `);
   write('common/optional-al-symbols-mcp.js', 'helper invocation mocked in test');
   return root;
 }

@@ -36,13 +36,15 @@ function reconcileAlSymbolsMcpConfig(content, server) {
 
 function renderManagedMcpRegistration(content, descriptor, registration, fields) {
   const section = [`[mcp_servers.${descriptor.name}]`, getMcpOwnershipComment(descriptor, fields), ...fields];
-  const newline = content.includes('\r\n') ? '\r\n' : '\n';
-  const block = `${section.join(newline)}${newline}`;
+  const block = `${section.join('\n')}\n`;
+  const windowsLineEndings = content.includes('\r\n');
+  const formattedBlock = windowsLineEndings ? block.replaceAll('\n', '\r\n') : block;
   if (registration) {
-    return { content: replaceMcpSection(content, registration, block), status: 'managed' };
+    return { content: replaceMcpSection(content, registration, formattedBlock), status: 'managed' };
   }
+  const newline = windowsLineEndings ? '\r\n' : '\n';
   const separator = !content ? '' : content.endsWith(newline) ? newline : newline.repeat(2);
-  return { content: `${content}${separator}${block}`, status: 'managed' };
+  return { content: `${content}${separator}${formattedBlock}`, status: 'managed' };
 }
 
 function removeManagedMicrosoftAlMcpConfig(content) {
@@ -68,9 +70,9 @@ function findManagedMcpRegistration(content, descriptor) {
     (token) => token.startsWith('"""') || token.startsWith("'''") ? token.replace(/[^\r\n]/g, ' ') : token);
   const serverTable = /^\[\s*mcp_servers\s*\]/;
   const header = `[mcp_servers.${descriptor.name}]`;
-  const namedTable = new RegExp(`^\\[\\[?\\s*mcp_servers\\s*\\.\\s*${descriptor.name}(?=\\s*[.\\]])`);
-  const rootAssignment = new RegExp(`^mcp_servers\\s*(?:=|\\.\\s*${descriptor.name}\\s*[.=])`);
-  const serverAssignment = new RegExp(`^${descriptor.name}\\s*[.=]`);
+  const namedTable = /^\[\[?\s*mcp_servers\s*\.\s*([a-zA-Z0-9_-]+)(?=\s*[.\]])/;
+  const rootAssignment = /^mcp_servers\s*(?:=|\.\s*([a-zA-Z0-9_-]+)\s*[.=])/;
+  const serverAssignment = /^([a-zA-Z0-9_-]+)\s*[.=]/;
   let section;
   let conflicting = false;
   let table = '';
@@ -80,13 +82,16 @@ function findManagedMcpRegistration(content, descriptor) {
     const line = normalizeMcpTomlKeys(rawLine, descriptor.name);
     if (line.startsWith('[')) {
       if (section && section.end === undefined) section.end = match.index;
-      if (namedTable.test(line)) {
+      if (namedTable.exec(line)?.[1] === descriptor.name) {
         if (section || rawLine !== header) conflicting = true;
         else section = { start: match.index };
       }
       table = serverTable.test(line) ? 'servers' : 'other';
-    } else if ((!table && rootAssignment.test(line)) || (table === 'servers' && serverAssignment.test(line))) {
+    } else if (table === 'servers' && serverAssignment.exec(line)?.[1] === descriptor.name) {
       conflicting = true;
+    } else if (!table) {
+      const assignment = rootAssignment.exec(line);
+      if (assignment && (assignment[1] === undefined || assignment[1] === descriptor.name)) conflicting = true;
     }
   }
   if (conflicting || !section) return conflicting ? {} : undefined;
@@ -135,9 +140,22 @@ function getMicrosoftAlLauncher(fields) {
   } catch {
     return undefined;
   }
-  const stockPath = /[\\/]ms-dynamics-smb\.al-\d+(?:\.\d+)+(?:-[a-z\d-]+)?[\\/]bin[\\/](?:[a-z\d-]+[\\/])?altool(?:\.exe)?$/i;
   const absolute = typeof commandPath === 'string' && (path.posix.isAbsolute(commandPath) || path.win32.isAbsolute(commandPath));
-  return absolute && stockPath.test(commandPath) ? commandPath : undefined;
+  return absolute && isStockMicrosoftAlLauncher(commandPath) ? commandPath : undefined;
+}
+
+function isStockMicrosoftAlLauncher(commandPath) {
+  const [executable, parent, grandparent, versioned] = commandPath.toLowerCase().replaceAll('\\', '/').split('/').reverse();
+  if (executable !== 'altool' && executable !== 'altool.exe') return false;
+  const installation = parent === 'bin' ? grandparent : grandparent === 'bin' && /^[a-z\d-]+$/.test(parent) ? versioned : undefined;
+  const prefix = 'ms-dynamics-smb.al-';
+  if (!installation?.startsWith(prefix)) return false;
+  const version = installation.slice(prefix.length);
+  const separator = version.indexOf('-');
+  const core = separator === -1 ? version : version.slice(0, separator);
+  const components = core.split('.');
+  return components.length > 1 && components.every((component) => /^\d+$/.test(component)) &&
+    (separator === -1 || /^[a-z\d-]+$/.test(version.slice(separator + 1)));
 }
 
 function updateCodexMcpConfigContent(content, values) {

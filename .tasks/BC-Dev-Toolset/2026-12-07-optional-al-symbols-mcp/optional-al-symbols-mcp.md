@@ -1,12 +1,12 @@
 # AL MCP setup for Codex and GitHub Copilot
 
 - **Objective** Add optional installation and registration for the AL Dependency MCP Server. Register and maintain the standalone Microsoft AL MCP Server bundled with AL Language when the Toolset's Codex integration is enabled.
-- **Status** Both implementation phases passed validation and were pushed. Pull request and delivery to `main` are pending.
+- **Status** Both implementation phases passed local validation and were pushed. Pull request [#197](https://github.com/dam-pav/BC-Dev-Toolset/pull/197) is open. The first review follow-up was approved for commit and push.
 - **UAT** [AL MCP setup, revision 4](optional-al-symbols-mcp_UAT_2026-12-07.md)
 - **UAT approval** The requester replied “proceed” on 2026-12-07 immediately after being asked to approve revision 4.
 - **Plan approval** The requester replied “proceed” on 2026-12-07 immediately after being asked to confirm implementation plan revision 1.
 - **Worktree** `C:/Projekti/DAM-PAV/BC-Dev-Toolset` on `dam-pav/al-mcp-registration`, based on `main` at `fd3466f`; intended destination `origin/dam-pav/al-mcp-registration`.
-- **Phase and next action** Prepare the pull request and verify its checks when requested.
+- **Phase and next action** Push the approved review fixes, resolve the addressed review thread, and verify checks on the resulting PR head.
 
 The current Codex command maintains the `bc-dev-toolset` entry. The existing `al-symbols-mcp` registration on this machine launches an npm package through `npx`. The proposed prerequisite provides a durable installation users can discover without relying on npm's transient execution cache.
 
@@ -63,3 +63,13 @@ Use the full extension validation suite each phase. Exercise install and failure
 - The final independent review of both phases found no blocking issues. It verified that the two registrations are managed independently, existing custom settings are preserved, and runtime synchronization uses revision 81.
 - The final unfiltered `npm run validate` run with both attribution edits exited 0 with 986 passing, zero failing, and two existing Windows file-symlink skips.
 - **Commit confirmation and push** The requester said “commit and push” after the verified Phase 2 changes and README attribution were staged. Commit `66fcbd4` (`feat: add optional AL symbol MCP setup`) was pushed to `origin/dam-pav/al-mcp-registration`. The updated tracking ref matched local HEAD.
+
+## Pull request follow-up
+
+- Opened [PR #197](https://github.com/dam-pav/BC-Dev-Toolset/pull/197) against `main` after the requester asked to prepare it.
+- The version workflow set the extension version to 1.11.25 in commit `408ac04`. The local branch fast-forwarded to the same commit, and the approval-required validation runs for that commit were approved.
+- Codacy reported filesystem, regular-expression, and object-key findings in the new setup code and tests. Production and test follow-up are assigned separately. GitHub reported no review threads when checked.
+- The [guarded launcher review](https://github.com/dam-pav/BC-Dev-Toolset/pull/197#discussion_r4853516040) found that a generic startup diagnostic hid safely reportable package and ALTool failure stages. The repair will preserve safe causes, recovery guidance, and nonzero status, with a direct regression test.
+- Fixed the guarded launch diagnostics, used static TOML matching and fixed configuration keys, and documented containment at individual validated filesystem sinks. Regression coverage verifies package removal, missing or inaccessible ALTool, timeouts, and distinct Windows privilege failures. Forty-six focused tests passed. Independent production and test re-reviews found no remaining local blockers.
+- The full unfiltered `npm run validate` run from `vscode-extension` passed on the staged follow-up with 990 passing, zero failing, and two existing Windows file-symlink skips.
+- **Commit confirmation** The requester replied “commit and push” after the staged review fixes and their validation were presented. Approved message is `fix: address AL MCP review findings`; intended destination is `origin/dam-pav/al-mcp-registration`.
