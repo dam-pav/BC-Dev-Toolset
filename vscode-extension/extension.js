@@ -26,7 +26,13 @@ const { assertWithinRoot, authorizeRoot, resolveWithinRoot } = require('./path-s
 const { registerBcQualityIntegration } = require('./bcquality-vscode');
 const { registerCuratedSkillsIntegration } = require('./curated-skills-vscode');
 const { redactContainerHelperCommandLines } = require('./operation-output');
-const { assertKnownTestCodeunits, getTestCodeunitCatalog, normalizeTestCodeunitIds, pickTestCodeunits } = require('./test-codeunit-selection');
+const {
+  MissingTestWorkspaceFolderError,
+  assertKnownTestCodeunits,
+  getTestCodeunitCatalog,
+  normalizeTestCodeunitIds,
+  pickTestCodeunits
+} = require('./test-codeunit-selection');
 
 let extensionContext;
 let runtimeSyncPromise;
@@ -49,7 +55,7 @@ const mcpPromptSessionMaxAgeMs = 60 * 60 * 1000;
 const mcpPromptSessionMaxCount = 50;
 const mcpPromptSessionCleanupIntervalMs = 5 * 60 * 1000;
 // Increment when MCP tools or schemas change so VS Code refreshes its cached server definition.
-const mcpServerDefinitionRevision = 49;
+const mcpServerDefinitionRevision = 50;
 // Increment when bundled runtime content changes without an extension version bump.
 const runtimeToolsetRevision = 81;
 
@@ -366,6 +372,7 @@ async function handleMcpBridgeRequest(request, response) {
         codeunitIds = normalizeTestCodeunitIds(body.codeunitIds);
         assertKnownTestCodeunits(codeunitIds, await getTestCodeunitCatalog(vscode));
       } catch (error) {
+        if (error instanceof MissingTestWorkspaceFolderError) throw error;
         writeMcpBridgeResponse(response, 400, { error: `${error.message} No test operation was started.` });
         return;
       }
@@ -426,6 +433,15 @@ async function handleMcpBridgeRequest(request, response) {
       if (operationId === 'invokeTests') mcpAlTestStartPending = false;
     }
   } catch (error) {
+    if (error instanceof MissingTestWorkspaceFolderError) {
+      writeMcpBridgeResponse(response, 422, {
+        code: error.code,
+        folder: error.folder,
+        folderPosition: error.folderPosition,
+        error: `${error.message} No test operation was started.`
+      });
+      return;
+    }
     writeMcpBridgeResponse(response, 500, { error: error.message });
   }
 }

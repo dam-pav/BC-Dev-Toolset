@@ -1,14 +1,36 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { authorizeRoot, resolveWithinRoot } = require('../path-security');
+const { BcQualityFiles } = require('../bcquality-files');
+const { assertWithinRoot, authorizeRoot, resolveWithinRoot } = require('../path-security');
+const selection = require('../test-codeunit-selection');
 
 const extensionRoot = authorizeRoot(path.resolve(__dirname, '..'), 'Extension source root');
 const source = fs.readFileSync(resolveWithinRoot(extensionRoot, 'extension.js'), 'utf8'); // nosemgrep -- The fixed filename is contained by the authorized extension root.
 const operation = { id: 'invokeTests', title: 'Run AL test tool tests', script: 'operations/Invoke-Tests.ps1' };
 const testScopeQuestion = 'Do you want to select test codeunits to run? Select No to run all the tests. (y/N)';
+
+async function createMissingFolderWorkspace(t) {
+  const tempRoot = authorizeRoot(os.tmpdir(), 'Temporary fixture parent');
+  const prefix = resolveWithinRoot(tempRoot, 'bcdevtoolset-missing-test-folder-');
+  const root = assertWithinRoot(tempRoot, await fs.promises.mkdtemp(prefix)); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename -- fixed prefix is confined to the authorized OS temporary parent
+  const files = new BcQualityFiles(root);
+  t.after(() => files.rm(root, { recursive: true, force: true }));
+  const workspace = {
+    workspaceFolders: [
+      { name: 'BCQuality reference', uri: { scheme: 'file', fsPath: root } },
+      { name: 'BCQuality reference', uri: { scheme: 'file', fsPath: resolveWithinRoot(root, 'missing-reference') } }
+    ]
+  };
+  await files.writeFile(resolveWithinRoot(root, 'app.json'), JSON.stringify({
+    id: '00000000-0000-0000-0000-000000000001', name: 'Payroll Tests', application: '27.0.0.0'
+  }));
+  await files.writeFile(resolveWithinRoot(root, 'Codeunits.al'), 'codeunit 60990 PayrollTest { Subtype = Test; }');
+  return { root, files, workspace };
+}
 
 function loadExtensionFunction(name, dependencies) {
   const functions = source.matchAll(/^(?:async )?function (\w+)\([^]*?^}/gm);
@@ -90,6 +112,60 @@ test('the standalone picker passes the workspace base and configured local setti
   assert.deepEqual(calls, [[vscode, workspace, settings]]);
 });
 
+test('a missing workspace folder is shown in the VS Code test picker and blocks launch without changing the saved selection', async t => {
+  const { root, files, workspace } = await createMissingFolderWorkspace(t);
+  const settingsDir = resolveWithinRoot(root, 'settings');
+  const settingsPath = resolveWithinRoot(settingsDir, 'custom.json');
+  const savedPath = resolveWithinRoot(settingsDir, 'test-codeunit-selection.json');
+  const savedSelection = JSON.stringify({ codeunitIds: [60990] });
+  await files.mkdir(settingsDir);
+  await files.writeFile(savedPath, savedSelection);
+  const messages = [];
+  const select = loadExtensionFunction('selectAlTestCodeunits', {
+    vscode: { workspace, window: {
+      showErrorMessage: async message => { messages.push(message); },
+      showQuickPick: async () => assert.fail('A partial picker must not open')
+    } },
+    ...selection,
+    getWorkspaceBasePath: () => root,
+    getOptionalLocalSettingsPath: () => settingsPath
+  });
+  const { execute, calls } = mockManualTestCommand({ decision: 'Yes', select });
+  await execute(operation, extensionRoot);
+
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /BCQuality reference.*missing/i);
+  assert.match(messages[0], /workspace folder entry 2/i);
+  assert.match(messages[0], /restore.*update.*remove.*workspace/i);
+  assert.match(messages[0], /No test operation was started/);
+  assert.deepEqual(calls.launches, []);
+  assert.equal(await files.readFile(savedPath, 'utf8'), savedSelection);
+});
+
+test('the VS Code picker identifies a missing folder in a single-folder window', async t => {
+  const { workspace } = await createMissingFolderWorkspace(t);
+  const missingFolder = workspace.workspaceFolders[1];
+  const messages = [];
+  const select = loadExtensionFunction('selectAlTestCodeunits', {
+    vscode: {
+      workspace: { workspaceFolders: [missingFolder] },
+      window: {
+        showErrorMessage: async message => { messages.push(message); },
+        showQuickPick: async () => assert.fail('The picker must not open for a missing workspace root')
+      }
+    },
+    ...selection,
+    getWorkspaceBasePath: () => missingFolder.uri.fsPath,
+    getOptionalLocalSettingsPath: () => undefined
+  });
+
+  assert.equal(await select(), undefined);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /BCQuality reference.*missing.*workspace folder entry 1/i);
+  assert.match(messages[0], /restore.*update.*remove.*workspace/i);
+  assert.match(messages[0], /No test operation was started/);
+});
+
 test('terminal launch serializes test IDs and clears the selection for a later comprehensive run', () => {
   const build = loadExtensionFunction('buildOperationTerminalCommand', {
     path,
@@ -138,7 +214,7 @@ test('MCP dispatch follows the terminal route with the supplied IDs and no inter
   assert.deepEqual(sent, ['test command', 'test command']);
 });
 
-function mockTestBridge(body, { activeScope, pending = false } = {}) {
+function mockTestBridge(body, { activeScope, pending = false, vscode = {}, readCatalog } = {}) {
   const launches = [];
   const replies = [];
   const workspace = { workspacePath: extensionRoot, workspaceFilePath: path.join(extensionRoot, 'current.code-workspace') };
@@ -149,8 +225,8 @@ function mockTestBridge(body, { activeScope, pending = false } = {}) {
   }];
   let catalogReads = 0;
   let promptResumes = 0;
-  const vscode = {};
   const handle = loadExtensionFunction('handleMcpBridgeRequest', {
+    ...selection,
     mcpBridgeToken: 'test-token',
     mcpBridgeWorkspace: workspace,
     mcpAlTestStartPending: pending,
@@ -164,7 +240,7 @@ function mockTestBridge(body, { activeScope, pending = false } = {}) {
     getTestCodeunitCatalog: async host => {
       assert.equal(host, vscode);
       catalogReads++;
-      return catalog;
+      return readCatalog ? readCatalog(host) : catalog;
     },
     assertKnownTestCodeunits: (ids, groups) => {
       assert.equal(groups, catalog);
@@ -208,6 +284,38 @@ test('an unknown selected ID is rejected by the extension bridge before terminal
   assert.equal(replies[0].status, 400);
   assert.match(replies[0].payload.error, /99999.*Select a codeunit from the catalog.*No test operation was started/);
   assert.equal(launches.length, 0);
+});
+
+test('the authenticated bridge reports a missing workspace folder in preflight and stops a selected run', async t => {
+  const { files, workspace } = await createMissingFolderWorkspace(t);
+  const vscode = { workspace };
+  const readCatalog = selection.getTestCodeunitCatalog;
+  const reference = workspace.workspaceFolders[1].uri.fsPath;
+  await files.mkdir(reference);
+  const available = mockTestBridge({}, { vscode, readCatalog });
+  await available.request('/test-codeunit-catalog');
+  assert.equal(available.replies[0].status, 200);
+  const ids = available.replies[0].payload.testCodeunitCatalog[0].codeunits.map(codeunit => codeunit.id);
+  assert.deepEqual(ids, [60990]);
+
+  await files.rmdir(reference);
+  for (const route of ['/test-codeunit-catalog', '/run-operation']) {
+    const bridge = mockTestBridge({ operationId: operation.id, codeunitIds: ids }, { vscode, readCatalog });
+    await bridge.request(route);
+
+    assert.equal(bridge.catalogReads, 1);
+    assert.equal(bridge.replies.length, 1);
+    const { status, payload } = bridge.replies[0];
+    assert.equal(status, 422);
+    assert.equal(payload.code, 'AL_TEST_WORKSPACE_FOLDER_MISSING');
+    assert.equal(payload.folder, 'BCQuality reference');
+    assert.equal(payload.folderPosition, 2);
+    assert.match(payload.error, /workspace folder entry 2/i);
+    assert.match(payload.error, /restore.*update.*remove.*workspace/i);
+    assert.match(payload.error, /No test operation was started/);
+    assert.equal(bridge.promptResumes, 0);
+    assert.deepEqual(bridge.launches, []);
+  }
 });
 
 test('a distinct scope cannot resume or reuse an active MCP test run', async () => {
