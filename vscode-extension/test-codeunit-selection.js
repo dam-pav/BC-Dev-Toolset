@@ -9,6 +9,34 @@ const { parseSettingsJsonc } = require('./settings-migration');
 const selectionFilename = 'test-codeunit-selection.json';
 const ignoredDirectories = new Set(['.git', '.alpackages', '.bcdevtoolset', '.vscode', 'node_modules']);
 const codeunitIdMaximum = 2 ** 31 - 1;
+const missingTestWorkspaceFolderCode = 'AL_TEST_WORKSPACE_FOLDER_MISSING';
+
+function getWorkspaceFolderLabel(value) {
+  if (typeof value !== 'string' || value.length > 255 || /[/\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return undefined;
+  return value.trim() || undefined;
+}
+
+function getMissingTestWorkspaceFolderMessage(folder, folderPosition) {
+  const label = getWorkspaceFolderLabel(folder);
+  const hasPosition = Number.isSafeInteger(folderPosition) && folderPosition > 0;
+  let missingFolder = 'A workspace folder is missing.';
+  if (label) {
+    const position = hasPosition ? ` (workspace folder entry ${folderPosition})` : '';
+    missingFolder = `Workspace folder ${JSON.stringify(label)} is missing${position}.`;
+  } else if (hasPosition) {
+    missingFolder = `Workspace folder entry ${folderPosition} is missing.`;
+  }
+  return `Resolve AL app folders failed (ENOENT). ${missingFolder} Restore the folder, update its path, or remove its entry from the VS Code workspace, then retry.`;
+}
+
+class MissingTestWorkspaceFolderError extends Error {
+  constructor(folder, folderPosition) {
+    super(getMissingTestWorkspaceFolderMessage(folder, folderPosition));
+    this.code = missingTestWorkspaceFolderCode;
+    this.folder = getWorkspaceFolderLabel(folder);
+    this.folderPosition = folderPosition;
+  }
+}
 
 function normalizeTestCodeunitIds(value) {
   if (value === undefined) return undefined;
@@ -151,14 +179,21 @@ async function getTestCodeunitCatalog(vscode) {
   }
 
   const workspaceRoots = new Map();
-  try {
-    for (const folder of folders) {
-      const authorizedFolder = authorizeRoot(folder.uri.fsPath, 'VS Code workspace folder');
+  for (const [index, folder] of folders.entries()) {
+    let authorizedFolder;
+    try {
+      authorizedFolder = authorizeRoot(folder.uri.fsPath, 'VS Code workspace folder');
       const appRoot = await fs.realpath(authorizedFolder); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename -- canonicalizes only the explicitly opened VS Code workspace folder root
       workspaceRoots.set(pathKey(appRoot), appRoot);
+    } catch (error) {
+      if (authorizedFolder && error.code === 'ENOENT') {
+        throw new MissingTestWorkspaceFolderError(
+          getWorkspaceFolderLabel(folder.name) || path.basename(authorizedFolder),
+          index + 1
+        );
+      }
+      throw new Error(`Resolve AL app folders failed${reasonCode(error)}. Check that the workspace folders exist and are readable, then refresh the test codeunit catalog.`);
     }
-  } catch (error) {
-    throw new Error(`Resolve AL app folders failed${reasonCode(error)}. Check that the workspace folders exist and are readable, then refresh the test codeunit catalog.`);
   }
 
   const catalog = [];
@@ -265,8 +300,8 @@ async function writeSelection(workspaceBasePath, localSettingsPath, ids) {
 }
 
 async function pickTestCodeunits(vscode, workspaceBasePath, localSettingsPath) {
-  const previousIds = await readSelection(workspaceBasePath, localSettingsPath);
   const catalog = await getTestCodeunitCatalog(vscode);
+  const previousIds = await readSelection(workspaceBasePath, localSettingsPath);
   if (!catalog.length) {
     throw new Error('Select AL test codeunits failed. No test codeunits were found. Open the test app folder as part of the workspace and try again. No selection was changed.');
   }
@@ -304,8 +339,11 @@ async function pickTestCodeunits(vscode, workspaceBasePath, localSettingsPath) {
 }
 
 module.exports = {
+  MissingTestWorkspaceFolderError,
   assertKnownTestCodeunits,
+  getMissingTestWorkspaceFolderMessage,
   getTestCodeunitCatalog,
+  missingTestWorkspaceFolderCode,
   normalizeTestCodeunitIds,
   pickTestCodeunits
 };

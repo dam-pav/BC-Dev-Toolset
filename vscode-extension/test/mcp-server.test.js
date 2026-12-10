@@ -337,6 +337,71 @@ test('AL test preflight reports the catalog HTTP failure without exposing the ba
   assert.deepEqual(requests.map(request => request.route), ['/handshake', '/test-codeunit-catalog']);
 });
 
+test('AL test preflight identifies the missing folder and returns the catalog after repair', { timeout: 10000 }, async t => {
+  const catalog = [{ appId: 'app', appName: 'Payroll Tests', codeunits: [{ id: 60990, name: 'PayrollTest' }] }];
+  let repaired = false;
+  const { invoke, requests } = await createOperationBridgeFixture(t, (request, response, identity) => {
+    if (request.url === '/handshake') response.end(JSON.stringify(identity));
+    else if (repaired) response.end(JSON.stringify({ testCodeunitCatalog: catalog }));
+    else response.writeHead(422).end(JSON.stringify({
+      code: 'AL_TEST_WORKSPACE_FOLDER_MISSING', folder: 'BCQuality reference', folderPosition: 2, error: 'private-bridge-detail'
+    }));
+  });
+
+  const failed = await invoke({ execute: false });
+  assert.equal(failed.isError, true);
+  assert.match(failed.content[0].text, /BCQuality reference.*missing/i);
+  assert.match(failed.content[0].text, /workspace folder entry 2/i);
+  assert.match(failed.content[0].text, /restore.*update.*remove.*workspace/i);
+  assert.match(failed.content[0].text, /No test operation was started/);
+  assert.doesNotMatch(failed.content[0].text, /private-bridge-detail/);
+
+  repaired = true;
+  const success = await invoke({ execute: false });
+  assert.equal(success.isError, false);
+  const preflight = JSON.parse(success.content[0].text);
+  assert.deepEqual(preflight.testCodeunitCatalog, catalog);
+  assert.ok(preflight.questions.some(question => question.inputName === 'executeTestsInContainer'));
+  assert.deepEqual(requests.map(request => request.route), ['/handshake', '/test-codeunit-catalog', '/test-codeunit-catalog']);
+});
+
+test('selected MCP test execution reports a missing folder without echoing the bridge error', { timeout: 10000 }, async t => {
+  const { invoke, requests } = await createOperationBridgeFixture(t, (request, response, identity) => {
+    if (request.url === '/handshake') response.end(JSON.stringify(identity));
+    else response.writeHead(422).end(JSON.stringify({
+      code: 'AL_TEST_WORKSPACE_FOLDER_MISSING', folder: 'BCQuality reference', folderPosition: 2, error: 'private-bridge-detail'
+    }));
+  });
+  const result = await invoke({
+    execute: true, codeunitIds: [60990], executeTestsInContainer: true,
+    clearTranslationFiles: false, clearAppFiles: false, pullFullArtifact: false
+  });
+
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /BCQuality reference.*missing/i);
+  assert.match(result.content[0].text, /workspace folder entry 2/i);
+  assert.match(result.content[0].text, /restore.*update.*remove.*workspace/i);
+  assert.match(result.content[0].text, /No test operation was started/);
+  assert.doesNotMatch(result.content[0].text, /private-bridge-detail/);
+  assert.deepEqual(requests.map(request => request.route), ['/handshake', '/run-operation']);
+});
+
+test('AL test preflight omits an unsafe folder label and the raw bridge error', { timeout: 10000 }, async t => {
+  const { invoke, requests } = await createOperationBridgeFixture(t, (request, response, identity) => {
+    if (request.url === '/handshake') response.end(JSON.stringify(identity));
+    else response.writeHead(422).end(JSON.stringify({
+      code: 'AL_TEST_WORKSPACE_FOLDER_MISSING', folder: 'BCQuality\nprivate-label-detail', folderPosition: 2, error: 'private-bridge-detail'
+    }));
+  });
+
+  const result = await invoke({ execute: false });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /workspace folder entry 2 is missing/i);
+  assert.match(result.content[0].text, /No test operation was started/);
+  assert.doesNotMatch(result.content[0].text, /private-label-detail|private-bridge-detail/);
+  assert.deepEqual(requests.map(request => request.route), ['/handshake', '/test-codeunit-catalog']);
+});
+
 test('test preflight no longer reads settings to select a named container', t => {
   const operation = { id: 'invokeTests', promptInputs: [{ inputName: 'executeTestsInContainer' }] };
   const read = t.mock.method(fs, 'readFileSync', () => { throw new Error('Unexpected filesystem access'); });

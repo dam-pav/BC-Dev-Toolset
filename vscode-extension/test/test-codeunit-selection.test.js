@@ -77,6 +77,30 @@ test('discovers test codeunits from AL declarations and groups by workspace app'
   ]);
 });
 
+test('a missing workspace folder prevents catalog discovery until the entry is restored', async t => {
+  const { root, files } = await temporaryDirectory(t);
+  const app = path.join(root, 'test-app');
+  const reference = path.join(root, 'reference');
+  await createApp(files, app, 'id', 'Payroll Tests', 'codeunit 7 PayrollTest { Subtype = Test; }');
+  const vscode = createVscode([app, reference]);
+  vscode.workspace.workspaceFolders[0].name = 'BCQuality reference';
+  vscode.workspace.workspaceFolders[1].name = 'BCQuality reference';
+
+  await assert.rejects(getTestCodeunitCatalog(vscode), error => {
+    assert.match(error.message, /Resolve AL app folders failed \(ENOENT\)/);
+    assert.match(error.message, /BCQuality reference/);
+    assert.match(error.message, /missing/i);
+    assert.match(error.message, /workspace folder entry 2/i);
+    assert.match(error.message, /restore.*update.*remove/i);
+    return true;
+  });
+
+  await files.mkdir(reference);
+  assert.deepEqual(await getTestCodeunitCatalog(vscode), [{
+    appId: 'id', appName: 'Payroll Tests', codeunits: [{ id: 7, name: 'PayrollTest' }]
+  }]);
+});
+
 test('rejects invalid requested IDs and lists every unknown ID before launch', () => {
   const maximumId = 2 ** 31 - 1;
   for (const value of [null, 1, [], ['1'], [0], [-1], [1.5], [maximumId + 1], [true], Array(2)]) {

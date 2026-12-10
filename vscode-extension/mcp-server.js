@@ -11,7 +11,7 @@ const bridgeIdentity = require('./mcp-bridge-identity');
 const { authorizeExplicitPath, authorizeRoot, resolveWithinRoot } = require('./path-security');
 const { parseSettingsJsonc } = require('./settings-migration');
 const { dataTools, validateDataArguments } = require('./bc-data-tools');
-const { normalizeTestCodeunitIds } = require('./test-codeunit-selection');
+const { getMissingTestWorkspaceFolderMessage, missingTestWorkspaceFolderCode, normalizeTestCodeunitIds } = require('./test-codeunit-selection');
 
 const defaultProtocolVersion = '2025-11-25';
 const toolsetPath = authorizeRoot(process.env.BCDEVTOOLSET_MCP_TOOLSET_PATH || path.resolve(__dirname, '..'), 'BC Dev Toolset MCP toolset path');
@@ -1033,7 +1033,7 @@ async function getAlTestPreflight(operation, args) {
     return textResult(formatAlTestPreflightBridgeFailure(error), true);
   }
   if (response.statusCode !== 200 || !Array.isArray(response.body?.testCodeunitCatalog)) {
-    return textResult(`AL test preflight could not read the workspace test catalog (HTTP ${response.statusCode}). ${describeAlTestCatalogResponseFailure(response.statusCode)} No test operation was started.`, true);
+    return textResult(`AL test preflight could not read the workspace test catalog (HTTP ${response.statusCode}). ${describeAlTestCatalogResponseFailure(response)} No test operation was started.`, true);
   }
   return textResult(JSON.stringify({
     status: 'input_required',
@@ -1072,7 +1072,11 @@ function formatAlTestPreflightBridgeFailure(error) {
   return `AL test preflight failed during ${stage}. The cause could not be determined. ${reconnect} ${noExecution}`;
 }
 
-function describeAlTestCatalogResponseFailure(statusCode) {
+function describeAlTestCatalogResponseFailure({ statusCode, body }) {
+  if (statusCode === 422 && body?.code === missingTestWorkspaceFolderCode) {
+    return getMissingTestWorkspaceFolderMessage(body.folder, body.folderPosition);
+  }
+
   switch (statusCode) {
     case 200:
       return 'The VS Code bridge returned an invalid test catalog. Reload the matching extension host and restart the MCP client.';
@@ -1119,6 +1123,9 @@ async function runOperationInTerminal(operation, args, progress) {
   });
 
   if (response.statusCode < 200 || response.statusCode >= 300) {
+    if (response.statusCode === 422 && operation.id === 'invokeTests' && args.codeunitIds !== undefined) {
+      return textResult(`Could not validate selected AL test codeunits (HTTP ${response.statusCode}). ${describeAlTestCatalogResponseFailure(response)} No test operation was started.`, true);
+    }
     return textResult(`Failed to start BC Dev Toolset operation '${operation.id}' in the VS Code terminal: ${response.body.error || response.rawBody}`, true);
   }
 
