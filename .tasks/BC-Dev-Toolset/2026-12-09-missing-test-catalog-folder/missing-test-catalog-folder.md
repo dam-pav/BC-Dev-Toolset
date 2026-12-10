@@ -3,7 +3,7 @@
 - Objective. Report a stale workspace folder as an actionable configuration error when reading the AL test catalog.
 - Evidence. OTP listed a missing BCQuality checkout. Catalog discovery returned `ENOENT`, which MCP displayed as HTTP 500. Correcting the folder entry restored discovery of 13 Payroll NKBM test codeunits.
 - Acceptance criteria. The user approved [UAT revision 1](missing-test-catalog-folder_UAT_2026-12-09.md) on 2026-12-09 by replying “proceed” to the request to approve that revision.
-- Status. The user approved plan revision 1 on 2026-12-09 by replying “proceed” to the request to approve that revision. Review and full validation passed. The user replied “commit and push” on 2026-12-09, approving the staged phase commit `fix: identify missing AL test workspace folders` and its push to `origin/fix/missing-test-catalog-folder`.
+- Status. Implementation and review are complete on the task branch. Merge into `main` is pending in [PR #199](https://github.com/dam-pav/BC-Dev-Toolset/pull/199). The user approved plan revision 1 on 2026-12-09 by replying “proceed” and approved the staged phase commit and push by replying “commit and push.”
 - Repository. `C:/Projekti/DAM-PAV/BC-Dev-Toolset` is on `fix/missing-test-catalog-folder`, created from `main` at `52576a6`, with only the task records changed at branch creation. The intended push destination is `origin/fix/missing-test-catalog-folder`. Node.js 24.15.0 and npm 11.12.1 are available.
 
 ## Plan revision 1
@@ -30,10 +30,12 @@ Use one phase on `fix/missing-test-catalog-folder`, based on `main` in the curre
 - Independent test review passed. Independent production review found two gaps. Duplicate or unusable folder labels could leave recovery instructions ambiguous, so the repair includes the workspace entry position. In a single-folder VS Code window, the picker could report a selection-storage error before detecting the missing folder, so the repair resolves the catalog before reading the saved selection.
 - The test agent reproduced both review findings before repair. The final focused run of the same three files passed all 76 tests without skips, including seven new regressions. Independent production and test re-reviews cleared both repairs.
 - The test agent verified that the working tree matched the staged extension sources before and after the full checks. `node --check vscode-extension/mcp-server.js` passed. Unfiltered `npm run validate` from `vscode-extension` exited 0 with 997 passed, 2 skipped, and 0 failed out of 999. The unrelated assembly extraction and BCQuality tests skipped because file symlinks are unavailable. All catalog regressions ran.
-- The approved commit covers the missing-folder diagnostic and execution guard, the seven regressions, and the task records. Overall review follows the phase push. No PR or merge is recorded.
+- The approved commit covers the missing-folder diagnostic and execution guard, the seven regressions, and the task records.
 
 ## Delivery status
 
 - The approved phase commit `dce9d23934e7bf493b171ef1f4cde456c0fc0c8b` was pushed to `origin/fix/missing-test-catalog-folder` on 2026-12-09. The remote branch was verified against the local commit.
 - Independent overall production and test reviews cleared the committed diff against all five approved scenarios. The production reviewer reran all 76 focused tests successfully and checked MCP syntax and committed whitespace.
-- The phase is pushed and overall review passed. This local status update can be included in the eventual PR finalization. A PR and merge into `main` are pending.
+- The follow-up status record was pushed as `aaa19da90e1077125b06488d225f11820d717292`. The automated code review of that revision completed with no findings.
+- [PR #199](https://github.com/dam-pav/BC-Dev-Toolset/pull/199) targets `main`. GitHub Actions bumped the extension version to `1.11.27` at `fad98a4c083cbaa0fb8bfe9963cfb3b43addac7d`. All seven checks passed on that revision, covering the version workflow, the stable and prerelease AL compatibility jobs, the companion build, and Ubuntu extension validation and packaging. No review conversations were open.
+- The completed task record and removal of its unfinished-task entry form the finalization commit. The final PR head needs a fresh check and review observation before readiness. Merge remains pending.
