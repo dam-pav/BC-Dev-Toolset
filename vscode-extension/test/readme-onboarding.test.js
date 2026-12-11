@@ -68,6 +68,17 @@ test('onboarding keeps settings brief and links to the detailed reference', () =
   }
 });
 
+test('page script path migration documents shared settings and legacy fallback', () => {
+  const workspaceSettings = repositoryReadme.split('### Workspace settings')[1].split('\n### ')[0];
+  assert.match(workspaceSettings, /settings\.bcDevToolset/);
+  assert.match(workspaceSettings, /pageScriptingTests/);
+  assert.match(workspaceSettings, /\.bcdevtoolset\/settings\.json/);
+  assert.match(workspaceSettings, /\b(?:move|copy|migrat\w*)\b/i);
+  for (const key of ['recordingsPath', 'pageScriptTestResultsPath']) {
+    assert.ok(workspaceSettings.includes('`' + key + '`'), `${key} is a shared setting`);
+  }
+});
+
 test('operation and settings references use two-column tables', () => {
   const reference = readme.split('\n## Operations')[1];
   const operations = reference.split('\n## Settings')[0];

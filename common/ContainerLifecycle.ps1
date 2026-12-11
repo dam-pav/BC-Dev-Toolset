@@ -1,9 +1,29 @@
+. (Join-Path $PSScriptRoot 'PublishingDiagnostics.ps1')
+
 function Invoke-ConfiguredContainerDocker {
     param([string[]] $DockerArguments)
 
-    $output = & docker @DockerArguments 2>&1
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $stage = 'Docker container readiness'
+    $step = switch ($DockerArguments[1]) {
+        'inspect' { 'container inspection' }
+        'start' { 'container start' }
+        'restart' { 'container restart' }
+        default { 'engine inspection' }
+    }
+    $recovery = 'Check the active Docker context and inspect the target container state before retrying.'
+    try { $output = & docker @DockerArguments 2>&1 }
+    catch { throw (New-BcExpectedFailure -Stage $stage -Message "Could not invoke Docker for $step. $recovery") }
     if ($LASTEXITCODE -ne 0) {
-        throw "Docker command failed: $($output -join ' ')"
+        $exitCode = $LASTEXITCODE
+        $missing = $step -eq 'container inspection' -and @($output | Where-Object {
+            [string]$_ -match '^\s*(?:Error response from daemon: )?No such (?:container|object)(?::.*)?\s*$'
+        }).Count -gt 0
+        $reason = if ($missing) { ' Docker reported that the configured container is missing.' } else { '' }
+        $failure = New-BcExpectedFailure -Stage $stage -Message "Docker $step failed (exit code $exitCode).$reason $recovery"
+        $failure.Data['DockerContainerMissing'] = $missing
+        throw $failure
     }
     return ($output -join "`n")
 }
@@ -14,7 +34,12 @@ function Get-ConfiguredContainerState {
     $json = Invoke-ConfiguredContainerDocker -DockerArguments @('container', 'inspect', '--format', '{"Name":{{json .Name}},"State":{{json .State}}}', '--', $ContainerName)
     $container = $json | ConvertFrom-Json -ErrorAction Stop
     if ($container.Name -cne "/$ContainerName") {
-        throw "Docker did not resolve the exact configured container name '$ContainerName'."
+        throw (New-BcExpectedFailure -Stage 'Docker container readiness' -Message (
+            "Docker did not resolve the exact configured container name '$ContainerName'. Check the container name and active Docker context before retrying. No start or restart was requested using the mismatched identity."))
+    }
+    if ([string]::IsNullOrWhiteSpace($container.State.Status)) {
+        throw (New-BcExpectedFailure -Stage 'Docker container readiness' -Message (
+            "Docker did not report the state of '$ContainerName'. Check the active Docker context and inspect the container before retrying."))
     }
     return $container.State
 }
@@ -37,7 +62,8 @@ function Ensure-ConfiguredContainers {
             $name = ([string]$_.container).Trim()
             if ($name -ne '') {
                 if ($name -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$') {
-                    throw "Container configuration '$($_.name)' requires a valid, non-empty container name."
+                    throw (New-BcExpectedFailure -Stage 'Docker container readiness' -Message (
+                        "Container configuration '$($_.name)' requires a valid, non-empty container name. Correct its container setting before retrying. No containers were started or restarted."))
                 }
                 $name
             }
@@ -49,10 +75,12 @@ function Ensure-ConfiguredContainers {
 
     $dockerOS = Invoke-ConfiguredContainerDocker -DockerArguments @('info', '--format', '{{.OSType}}')
     if ($dockerOS.Trim() -ne 'windows') {
-        throw 'Docker must be running and switched to Windows containers before checking configured BC containers.'
+        throw (New-BcExpectedFailure -Stage 'Docker container readiness' -Message (
+            'The active Docker engine did not report Windows container mode. Start Docker in Windows container mode and check the active context. No containers were started or restarted.'))
     }
 
     $failed = @()
+    $failureDetails = @()
     $ready = @()
     foreach ($name in $names) {
         Write-Host "Checking container '$name'..."
@@ -61,7 +89,8 @@ function Ensure-ConfiguredContainers {
             try {
                 $state = Get-ConfiguredContainerState -ContainerName $name
             } catch {
-                if ($SkipMissing -and $_.Exception.Message -match '(?i)No such (container|object)') {
+                if ($SkipMissing -and ($_.Exception.Data['DockerContainerMissing'] -or
+                    $_.Exception.Message -in @('No such container', 'No such object'))) {
                     Write-Host "Container '$name': missing; skipped."
                     continue
                 }
@@ -75,7 +104,9 @@ function Ensure-ConfiguredContainers {
                 $action = 'Restart'
                 $null = Invoke-ConfiguredContainerDocker -DockerArguments @('container', 'restart', '--', $name)
             } elseif ($state.Status -notin @('running', 'restarting')) {
-                throw "Container state '$($state.Status)' requires manual recovery."
+                $stateDetail = if ($state.Status -in @('paused', 'removing', 'dead')) { "Container state '$($state.Status)'" } else { 'The Docker container state' }
+                throw (New-BcExpectedFailure -Stage 'Docker container readiness' -Message (
+                    "$stateDetail requires manual recovery. Inspect the target in Docker before retrying."))
             }
 
             $timer = [System.Diagnostics.Stopwatch]::StartNew()
@@ -99,19 +130,27 @@ function Ensure-ConfiguredContainers {
                     break
                 }
                 if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
-                    throw "Readiness timed out after $TimeoutSeconds seconds; state=$($state.Status)/$health."
+                    $knownStatus = if ($state.Status -in @('created', 'running', 'paused', 'restarting', 'removing', 'exited', 'dead')) { $state.Status } else { 'unknown' }
+                    $knownHealth = if ($health -in @('starting', 'healthy', 'unhealthy', 'none', '')) { $health } else { 'unknown' }
+                    throw (New-BcExpectedFailure -Stage 'Docker container readiness' -Message (
+                        "Readiness timed out after $TimeoutSeconds seconds (state=$knownStatus/$knownHealth). Check the container health and startup logs before retrying."))
                 }
                 Start-Sleep -Seconds 2
             } while ($true)
             $ready += $name
         } catch {
             $failed += $name
-            Write-Host "Container '$name': action=$action; failed: $($_.Exception.Message)"
+            $detail = if ($_.Exception.Data['BcDevToolsetExpectedFailure']) { $_.Exception.Message } else {
+                'Container readiness could not be verified. Inspect the active Docker context and target state before retrying.'
+            }
+            $failureDetails += "$($name): $detail"
+            Write-Host "Container '$name': action=$action; failed: $detail"
         }
     }
     if ($null -ne $ReadyContainerNames) { $ReadyContainerNames.Value = @($ready) }
     if ($failed.Count -gt 0 -and -not $SkipUnavailable) {
-        throw "Configured containers not ready: $($failed -join ', '). Missing containers must be created separately; this operation never creates or replaces containers."
+        throw (New-BcExpectedFailure -Stage 'Docker container readiness' -Message (
+            "Configured containers not ready: $($failed -join ', '). $($failureDetails -join ' ') Create missing containers separately and inspect any attempted starts or restarts before retrying."))
     }
     if ($failed.Count -gt 0) {
         Write-Host "Unavailable containers excluded: $($failed -join ', '). Recover them and rerun the operation to include them." -ForegroundColor Yellow

@@ -1400,8 +1400,6 @@ function Build-Settings {
         $defaultSettings | Add-Member -MemberType NoteProperty -Name certificateFile -Value ""
         $defaultSettings | Add-Member -MemberType NoteProperty -Name packageOutputPath -Value ""
         $defaultSettings | Add-Member -MemberType NoteProperty -Name dependenciesPaths -Value @()
-        $defaultSettings | Add-Member -MemberType NoteProperty -Name recordingsPath -Value ""
-        $defaultSettings | Add-Member -MemberType NoteProperty -Name pageScriptTestResultsPath -Value ""
         $defaultSettings | Add-Member -MemberType NoteProperty -Name pageScriptTestHeaded -Value "false"
         $defaultSettings | Add-Member -MemberType NoteProperty -Name configurations -Value @()
         $settings = $defaultSettings
@@ -1914,25 +1912,38 @@ function Export-BcContainerRuntimePackage {
 }
 
 function Test-DockerProcess {
-    # verify Docker process is running
-    $dockerProcess = (Get-Process "dockerd" -ErrorAction Ignore)
-    if (!($dockerProcess)) {
-        Write-Host -ForegroundColor Red "Dockerd process not found. Docker might not be started, not installed or not running Windows Containers."
+    $stage = 'Docker readiness'
+    $unchanged = 'This readiness check did not change any containers.'
+    if (-not (Get-Command docker -ErrorAction Ignore)) {
+        throw (New-BcExpectedFailure -Stage $stage -Message "The Docker CLI was not found. Install Docker or add it to PATH, then start the Windows container engine. $unchanged")
     }
 
-    $dockerVersion = docker version -f "{{.Server.Os}}/{{.Client.Version}}/{{.Server.Version}}"
-    $dockerOS = $dockerVersion.Split('/')[0]
-    $dockerClientVersion = $dockerVersion.Split('/')[1]
-    $dockerServerVersion = $dockerVersion.Split('/')[2]
-
-    if ("$dockerOS" -eq "") {
-        throw "Docker service is not yet ready."
+    $PSNativeCommandUseErrorActionPreference = $false
+    $recovery = "Check that Docker is running and that the active Docker context can reach the Windows container engine, then retry. $unchanged"
+    try {
+        $dockerVersion = @(docker version -f "{{.Server.Os}}/{{.Client.Version}}/{{.Server.Version}}" 2>$null)
+        $dockerExitCode = $LASTEXITCODE
+    } catch {
+        throw (New-BcExpectedFailure -Stage $stage -Message "Could not invoke the Docker CLI to check service readiness. $recovery")
     }
-    elseif ($dockerOS -ne "Windows") {
-        throw "Docker is running $dockerOS containers, you need to switch to Windows containers."
-   	}
-    Write-Host "Docker Client Version is $dockerClientVersion" -ForegroundColor Gray
-    Write-Host "Docker Server Version is $dockerServerVersion" -ForegroundColor Gray
+    if ($dockerExitCode -ne 0) {
+        throw (New-BcExpectedFailure -Stage $stage -Message (
+            "Could not query the Docker service (exit code $dockerExitCode). $recovery"))
+    }
+
+    $versionParts = @(if ($dockerVersion.Count -eq 1) { ([string]$dockerVersion[0]).Split('/') })
+    if ($versionParts.Count -ne 3 -or [string]::IsNullOrWhiteSpace($versionParts[0])) {
+        throw (New-BcExpectedFailure -Stage $stage -Message (
+            "Docker did not return server version information. Start Docker and verify that 'docker version' shows a Server section, then retry. $unchanged"))
+    }
+    if ($versionParts[0] -ieq 'linux') {
+        throw (New-BcExpectedFailure -Stage $stage -Message "Docker is running Linux containers. Switch Docker to Windows containers and try again. $unchanged")
+    }
+    if ($versionParts[0] -ine 'windows') {
+        throw (New-BcExpectedFailure -Stage $stage -Message "The active Docker engine did not report Windows container mode. Select the Windows container engine and try again. $unchanged")
+    }
+    Write-Host "Docker Client Version is $($versionParts[1])" -ForegroundColor Gray
+    Write-Host "Docker Server Version is $($versionParts[2])" -ForegroundColor Gray
 }
 
 function Get-AppDependencies {

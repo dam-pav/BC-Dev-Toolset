@@ -3,6 +3,7 @@ $scriptRoot = (get-item $PSScriptRoot).Parent
 . $scriptRoot/common/BackupMgt.ps1
 . $scriptRoot/common/PublishApps.ps1
 . $scriptRoot/common/TestMgt.ps1
+. $scriptRoot/common/PageScriptSettings.ps1
 
 $settingsJSON = @{}
 $workspaceJSON = @{}
@@ -11,15 +12,9 @@ Initialize-Context `
     -settingsJSON ([ref]$settingsJSON)  `
     -workspaceJSON ([ref]$workspaceJSON)
 
+$pageScriptSettings = Resolve-BcPageScriptReplaySettings -ScriptPath $scriptRoot -WorkspaceJSON $workspaceJSON -SettingsJSON $settingsJSON
 $baselineVersion = Get-BcWorkspaceBaselineApplicationVersion -ScriptPath $scriptRoot -WorkspaceJSON $workspaceJSON
 $suite = if ($env:BCDEVTOOLSET_TEST_SUITE -eq 'Compatibility') { 'Compatibility' } else { 'Development' }
-$pageScriptResultsRoot = [string]$settingsJSON.pageScriptTestResultsPath
-if ($suite -eq 'Compatibility' -and [string]::IsNullOrWhiteSpace($pageScriptResultsRoot)) {
-    throw 'Page script compatibility tests require pageScriptTestResultsPath so each platform run can retain separate results.'
-}
-if ($suite -eq 'Compatibility' -and -not (Test-Path -LiteralPath $pageScriptResultsRoot -PathType Container)) {
-    throw "Page script compatibility test results folder '$pageScriptResultsRoot' does not exist."
-}
 $testContainerSelection = Request-TestExecutionContainerSelection `
     -settingsJSON $settingsJSON `
     -BaselineApplicationVersion $baselineVersion `
@@ -38,20 +33,23 @@ foreach ($selection in @($testContainerSelection.Targets)) {
     $errorText = ''
     $testSettingsJSON = $null
     try {
+        $targetResultPath = $pageScriptSettings.ResultsPath
+        if ($suite -eq 'Compatibility') {
+            $targetResultPath = New-BcPageScriptResultsSubdirectory -ValidatedRoot $targetResultPath -Name "BC-$($selection.Platform)"
+        }
         $testSettingsJSON = Initialize-TestExecutionContainer `
             -scriptPath $scriptRoot `
             -settingsJSON $settingsJSON `
             -workspaceJSON $workspaceJSON `
             -Selection $selection
-        if ($suite -eq 'Compatibility') {
-            $targetResultPath = Join-Path $pageScriptResultsRoot ("BC-$($selection.Platform)")
-            New-Item -ItemType Directory -Path $targetResultPath -Force | Out-Null
-            $testSettingsJSON.pageScriptTestResultsPath = $targetResultPath
-        }
-        Invoke-PageScriptTests -settingsJSON $testSettingsJSON
+        Invoke-PageScriptTests -settingsJSON $testSettingsJSON -ReplayPatterns $pageScriptSettings.ReplayPatterns -ResultsPath $targetResultPath
         $status = 'passed'
     } catch {
-        $errorText = $_.Exception.Message
+        $errorText = if ($_.Exception.Data['BcDevToolsetExpectedFailure']) {
+            $_.Exception.Message
+        } else {
+            'Target preparation or replay failed. Review the preceding operation output and inspect the target and results before retrying.'
+        }
         Write-Host "Page script target '$($selection.Configuration.name)' (BC $($selection.Platform)) failed: $errorText" -ForegroundColor Red
     }
     $targetResults += [PSCustomObject]@{
@@ -68,7 +66,8 @@ foreach ($target in $targetResults) {
 }
 if (@($targetResults | Where-Object status -ne 'passed').Count -gt 0) {
     $targetErrors = @($targetResults | Where-Object { -not [string]::IsNullOrWhiteSpace($_.error) } | ForEach-Object { "$($_.name): $($_.error)" }) -join '; '
-    throw "One or more $($suite.ToLowerInvariant()) page script targets failed. Review per-target outcomes above. $targetErrors"
+    throw (New-BcExpectedFailure -Stage 'page script test execution' -Message (
+        "One or more $($suite.ToLowerInvariant()) page script targets failed. Review per-target outcomes above. $targetErrors"))
 }
 
 Write-Done

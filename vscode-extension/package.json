@@ -2,7 +2,7 @@
   "name": "bc-dev-toolset",
   "displayName": "Business Central Developer's Toolset",
   "description": "Manage your Business Central development environment. Containers, backups, workspaces and more.",
-  "version": "1.11.27",
+  "version": "1.11.28",
   "publisher": "dam-pav",
   "icon": "assets/bc-dev-toolset.logo.png",
   "license": "MIT",
@@ -173,6 +173,14 @@
                 "type": "boolean",
                 "default": false,
                 "description": "Stop the AL test tool operation before container preparation or tests when its build emits compiler warnings. Resolve the reported warnings and rerun. Defaults to false; an explicit local value overrides the shared workspace setting."
+              },
+              "recordingsPath": {
+                "type": "string",
+                "description": "Directory containing .yml page scripting recordings when the owning AL-Go project has no effective pageScriptingTests selection. Relative paths resolve from the workspace file."
+              },
+              "pageScriptTestResultsPath": {
+                "type": "string",
+                "description": "Existing directory for local page script test results. Relative paths resolve from the workspace file. Compatibility runs create a separate subdirectory per target platform."
               },
               "sqlBackupPath": {
                 "not": {},

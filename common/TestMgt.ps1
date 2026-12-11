@@ -68,7 +68,8 @@ function Assert-BcTestContainerPlatform {
     $installedApps = @(Get-BcContainerAppInfo -containerName $Configuration.container -installedOnly)
     $application = @($installedApps | Where-Object { $_.Publisher -eq 'Microsoft' -and $_.Name -eq 'Application' } | Select-Object -First 1)
     if ($application.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$application[0].Version)) {
-        throw "Could not determine the installed Microsoft Application version in test container '$($Configuration.container)'. The target will not be modified."
+        throw (New-BcExpectedFailure -Stage 'test container platform verification' -Message (
+            "Could not determine the installed Microsoft Application version in test container '$($Configuration.container)'. Verify the Microsoft Application app is installed and queryable before retrying. Restore and app deployment did not start."))
     }
 
     $expected = ConvertTo-BcReleaseVersion -Value $ExpectedApplicationVersion -SettingName "Expected platform for '$($Configuration.name)'"
@@ -78,7 +79,8 @@ function Assert-BcTestContainerPlatform {
     # is not an exact release constraint. Non-zero minors such as 27.1 remain exact.
     $minorMismatch = $expected.Minor -ne 0 -and $actual.Minor -ne $expected.Minor
     if ($actual.Major -ne $expected.Major -or $minorMismatch) {
-        throw "Test container '$($Configuration.container)' has Business Central application release '$actual', but configuration '$($Configuration.name)' targets '$expected'. The existing container was left unchanged."
+        throw (New-BcExpectedFailure -Stage 'test container platform verification' -Message (
+            "Test container '$($Configuration.container)' has Business Central application release '$actual', but configuration '$($Configuration.name)' targets '$expected'. Configure a test container with the target release before retrying. Restore and app deployment did not start."))
     }
     return $actual.ToString()
 }
@@ -183,9 +185,17 @@ function New-TestExecutionContainerIfMissing {
         [PSObject] $configuration
     )
 
-    $null = docker container inspect $configuration.container 2>$null
-    if ($LASTEXITCODE -eq 0) {
+    try {
+        $null = Get-ConfiguredContainerState -ContainerName $configuration.container
         return $false
+    } catch {
+        if (-not $_.Exception.Data['DockerContainerMissing']) {
+            $reason = if ($_.Exception.Data['BcDevToolsetExpectedFailure']) { $_.Exception.Message } else {
+                'Docker did not confirm the configured test container identity. Check the active Docker context and target before retrying.'
+            }
+            throw (New-BcExpectedFailure -Stage 'test container discovery' -Message (
+                "$reason Artifact cleanup, container creation, and test execution did not start."))
+        }
     }
 
     Write-Host "Container '$($configuration.container)' does not exist. Creating it before executing tests." -ForegroundColor Yellow
@@ -223,7 +233,8 @@ function New-TestExecutionContainerIfMissing {
         -deferInitialBackupExport $true
 
     if ($success -ne $true) {
-        throw "Container '$($configuration.container)' could not be created."
+        throw (New-BcExpectedFailure -Stage 'test container creation' -Message (
+            "Container '$($configuration.container)' could not be created. Review the container creation output and check whether the target exists before retrying. App deployment and test execution did not start."))
     }
 
     Write-Host ""
@@ -231,8 +242,10 @@ function New-TestExecutionContainerIfMissing {
     Update-ContainerServerConfiguration `
         -settingsJSON $testSettings
 
-    if (-not (Test-DockerContainerRunning -containerName $configuration.container)) {
-        throw "Container '$($configuration.container)' was created but is not running."
+    $createdState = Get-ConfiguredContainerState -ContainerName $configuration.container
+    if ($createdState.Status -ne 'running') {
+        throw (New-BcExpectedFailure -Stage 'test container readiness' -Message (
+            "Container '$($configuration.container)' was created but is not running. Inspect the new container's startup logs and resolve the startup failure before retrying. App deployment and test execution did not start."))
     }
 
     if (Test-ShouldExportInitialTestContainerBackup `
@@ -335,8 +348,10 @@ function Initialize-TestExecutionContainer {
     # restore have completed. Container readiness itself must not publish apps.
     Ensure-ConfiguredContainers -SettingsJSON $testSettings -SkipBcDataProvisioning
 
-    if (-not (Test-DockerContainerRunning -containerName $containerName)) {
-        throw "Container '$containerName' exists but is not running."
+    $containerState = Get-ConfiguredContainerState -ContainerName $containerName
+    if ($containerState.Status -ne 'running') {
+        throw (New-BcExpectedFailure -Stage 'test container readiness' -Message (
+            "Container '$containerName' exists but is not running. Check its Docker state and startup logs before retrying. Restore, app deployment, and test execution did not start."))
     }
 
     $expectedPlatform = if ($selection.PSObject.Properties['Platform']) { [string]$selection.Platform } else {
@@ -762,66 +777,54 @@ function Invoke-PageScriptTests {
     Param (
         [Parameter(Mandatory=$true)]
         [PSObject] $settingsJSON,
+        [Parameter(Mandatory=$true)]
+        [string[]] $ReplayPatterns,
+        [Parameter(Mandatory=$true)]
+        [string] $ResultsPath,
         [ValidateSet("Dev", "Test", "Production")]
         [string] $targetType
     )
 
-    # Verify recordings path exists
-    $recordingsPath = $settingsJSON.recordingsPath
-    if (-not (Test-Path $recordingsPath)) {
-        Write-Host "No recordings folder found at $recordingsPath." -ForegroundColor Red
-        return
+    $PSNativeCommandUseErrorActionPreference = $false
+    $recovery = "Run the 'Install prerequisites' operation, refresh PowerShell, and try again. Replay did not start for this target."
+    if (-not (Get-Command npm -ErrorAction Ignore) -or -not (Get-Command node -ErrorAction Ignore)) {
+        throw (New-BcExpectedFailure -Stage 'page script replay prerequisites' -Message "Node.js and npm must be available in PATH. $recovery")
     }
 
-    # Verify recordingPath contains .yml files
-    $ymlFiles = Get-ChildItem -Path $recordingsPath -Filter *.yml -ErrorAction SilentlyContinue
-    if (-not $ymlFiles -or $ymlFiles.Count -eq 0) {
-        Write-Host "No .yml recording files found in $recordingsPath." -ForegroundColor Red
-        return
-    }
-
-    # Verify pageScriptTestResultsPath exists
-    $testResultsPath = $settingsJSON.pageScriptTestResultsPath
-    if (-not (Test-Path $testResultsPath)) {
-        Write-Host "No test results folder found at $testResultsPath." -ForegroundColor Red
-        return
-    }
-
-    # Check if node/npm is available
-    if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-        Write-Host "npm is not installed or not in PATH. Run the 'Install prerequisites' operation, restart PowerShell if needed, and try again." -ForegroundColor Red
-        return
-    }
-
-    # Check minimum version for node.js is 24
     $nodeVersionOutput = node --version
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Failed to get Node.js version. Run the 'Install prerequisites' operation, restart PowerShell if needed, and try again." -ForegroundColor Red
-        return
-    }
-    $nodeVersion = [version]($nodeVersionOutput.Trim() -replace "^v", "")
-    if ($nodeVersion.Major -lt 24) {
-        Write-Host "Node.js version 24 or higher is required. Current version: $nodeVersion. Run the 'Install prerequisites' operation, restart PowerShell if needed, and try again." -ForegroundColor Red
-        return
+    $nodeExitCode = $LASTEXITCODE
+    $nodeVersion = $null
+    if ($nodeExitCode -ne 0 -or -not [version]::TryParse(([string]$nodeVersionOutput).TrimStart('v'), [ref]$nodeVersion)) {
+        throw (New-BcExpectedFailure -Stage 'page script replay prerequisites' -Message "Could not determine the Node.js version (exit code $nodeExitCode). $recovery")
     }
 
-    if (-not (Get-Command replay -ErrorAction SilentlyContinue)) {
-        Write-Host "@microsoft/bc-replay is not installed or the replay command is not in PATH. Run the 'Install prerequisites' operation, restart PowerShell if needed, and try again." -ForegroundColor Red
-        return
+    if ($nodeVersion.Major -lt 24 -or -not (Get-Command replay -ErrorAction Ignore)) {
+        throw (New-BcExpectedFailure -Stage 'page script replay prerequisites' -Message "Node.js 24 or higher and the @microsoft/bc-replay command are required. The current Node.js version is $nodeVersion. $recovery")
     }
 
     $npmGlobalRootOutput = & npm root -g
     if ($LASTEXITCODE -ne 0) {
-        throw "npm could not determine the global package root (exit code $LASTEXITCODE). Run the 'Install prerequisites' operation and try again."
+        throw (New-BcExpectedFailure -Stage 'page script replay prerequisites' -Message "npm could not determine the global package root (exit code $LASTEXITCODE). $recovery")
     }
-    $npmGlobalRoot = ($npmGlobalRootOutput | Out-String).Trim()
-    $bcReplayPackageRoot = Join-Path $npmGlobalRoot "@microsoft\bc-replay"
-    if (-not (Test-Path -LiteralPath (Join-Path $bcReplayPackageRoot "package.json") -PathType Leaf)) {
-        throw "The global @microsoft/bc-replay package was not found at '$bcReplayPackageRoot'. Run the 'Install prerequisites' operation and try again."
+    try {
+        $npmGlobalRoot = ($npmGlobalRootOutput | Out-String).Trim()
+        if (-not [IO.Path]::IsPathFullyQualified($npmGlobalRoot)) {
+            throw (New-BcPageScriptPathException 'npm did not return an absolute package root.')
+        }
+        $validatedNpmRoot = ConvertTo-BcPageScriptPath -Value $npmGlobalRoot -BasePath (Get-Location -PSProvider FileSystem).ProviderPath
+        $physicalNpmRoot = Resolve-BcPageScriptAuthorizedDirectory -ValidatedPath $validatedNpmRoot
+        if (-not $physicalNpmRoot) { throw (New-BcPageScriptPathException 'The npm package root does not exist.') }
+        $bcReplayPackageRoot = [IO.Path]::Combine($physicalNpmRoot, '@microsoft', 'bc-replay')
+        $manifestPath = [IO.Path]::Combine($bcReplayPackageRoot, 'package.json')
+        Assert-BcPageScriptPhysicalPath -ValidatedPath $manifestPath
+        $manifest = Get-BcPageScriptPathItem -ValidatedPath $manifestPath
+    } catch {
+        $reason = Get-BcPageScriptPathFailureReason $_
+        throw (New-BcExpectedFailure -Stage 'page script replay prerequisites' -Message "Could not validate the npm package root. $reason $recovery")
     }
-
-    $recordingsPath = (Resolve-Path -LiteralPath $recordingsPath).Path
-    $testResultsPath = (Resolve-Path -LiteralPath $testResultsPath).Path
+    if ($null -eq $manifest -or $manifest.PSIsContainer) {
+        throw (New-BcExpectedFailure -Stage 'page script replay prerequisites' -Message "The global @microsoft/bc-replay package was not found in the npm package root. $recovery")
+    }
 
     $targetConfigurations = @($settingsJSON.configurations)
     if (-not [string]::IsNullOrWhiteSpace($targetType)) {
@@ -838,7 +841,8 @@ function Invoke-PageScriptTests {
         switch ($configuration.serverType) {
             'Container' {
                 if (-not (Test-DockerContainerExists -containerName $configuration.container)) {
-                    continue
+                    throw (New-BcExpectedFailure -Stage 'page script replay endpoint' -Message (
+                        "The selected container '$($configuration.container)' is unavailable. Check its state and confirm the test target configuration before retrying. Replay for this target did not start."))
                 }
 
                 if (Get-Command Get-BcContainerUrl -ErrorAction SilentlyContinue) {
@@ -867,8 +871,8 @@ function Invoke-PageScriptTests {
         }
         
         if (-not $baseUrl) {
-            Write-Host "Could not determine Base URL for configuration $($configuration.name)" -ForegroundColor Red
-            continue
+            throw (New-BcExpectedFailure -Stage 'page script replay endpoint' -Message (
+                "Could not determine the Business Central web client URL for '$($configuration.name)'. Check the selected target configuration and its server instance. Replay for this target did not start."))
         }
 
         # Ensure trailing slash and web client path
@@ -890,30 +894,47 @@ function Invoke-PageScriptTests {
 
         Write-Host "Running tests against $baseUrl" -ForegroundColor Cyan
         
-        # Run from the bc-replay package so npx uses its bundled Playwright version instead of downloading a potentially incompatible latest version.
-        $testPattern = Join-Path $recordingsPath "*.yml"
-
-        $replayArgs = @(
-            "-Tests", $testPattern,
-            "-StartAddress", $baseUrl,
-            "-Authentication", "UserPassword",
-            "-UserNameKey", "BC_USER",
-            "-PasswordKey", "BC_PASSWORD",
-            "-ResultDir", $testResultsPath
-        )
-
-        if ($settingsJSON.pageScriptTestHeaded) {
-            $replayArgs += "-Headed"
-        }
-
         $previousBcUser = $env:BC_USER
         $previousBcPassword = $env:BC_PASSWORD
-        Push-Location $bcReplayPackageRoot
+        # Replay uses the Playwright version bundled in its npm package.
+        Push-Location -LiteralPath $bcReplayPackageRoot -ErrorAction Stop
         try {
             $env:BC_USER = $user
             $env:BC_PASSWORD = $password
-            & replay @replayArgs
-            $replayExitCode = $LASTEXITCODE
+            for ($batchIndex = 0; $batchIndex -lt $ReplayPatterns.Count; $batchIndex++) {
+                $batchResults = $ResultsPath
+                if ($ReplayPatterns.Count -gt 1) {
+                    $batchResults = New-BcPageScriptResultsSubdirectory -ValidatedRoot $ResultsPath -Name "batch-$($batchIndex + 1)"
+                }
+                $replayArgs = @(
+                    "-Tests", $ReplayPatterns[$batchIndex],
+                    "-StartAddress", $baseUrl,
+                    "-Authentication", "UserPassword",
+                    "-UserNameKey", "BC_USER",
+                    "-PasswordKey", "BC_PASSWORD",
+                    "-ResultDir", [Management.Automation.WildcardPattern]::Escape($batchResults)
+                )
+                if ($settingsJSON.pageScriptTestHeaded) {
+                    $replayArgs += "-Headed"
+                }
+                try {
+                    # Preserve normal replay output and keep child PowerShell
+                    # exception decoration out of the operation diagnostics.
+                    $global:LASTEXITCODE = 0
+                    & replay @replayArgs 2>$null
+                    $replayExitCode = $LASTEXITCODE
+                } catch {
+                    $replayExitCode = $LASTEXITCODE
+                    if ($replayExitCode -eq 0) {
+                        throw (New-BcExpectedFailure -Stage 'page script replay' -Message (
+                            "Replay could not complete for '$($configuration.name)'. Check the replay output and inspect '$batchResults' for partial results before retrying."))
+                    }
+                }
+                if ($replayExitCode -ne 0) {
+                    throw (New-BcExpectedFailure -Stage 'page script replay' -Message (
+                        "Page script tests failed for '$($configuration.name)' (replay exit code $replayExitCode). Check the Playwright output and page script test results in '$batchResults' before retrying."))
+                }
+            }
         } finally {
             Pop-Location
             $env:BC_USER = $previousBcUser
@@ -922,8 +943,5 @@ function Invoke-PageScriptTests {
             $bcCredentials = $null
         }
 
-        if ($replayExitCode -ne 0) {
-            throw "Page script tests failed for '$($configuration.name)' (replay exit code $replayExitCode). Check the Playwright output and page script test results in '$testResultsPath'."
-        }
     }
 }

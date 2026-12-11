@@ -57,7 +57,7 @@ const mcpPromptSessionCleanupIntervalMs = 5 * 60 * 1000;
 // Increment when MCP tools or schemas change so VS Code refreshes its cached server definition.
 const mcpServerDefinitionRevision = 50;
 // Increment when bundled runtime content changes without an extension version bump.
-const runtimeToolsetRevision = 81;
+const runtimeToolsetRevision = 82;
 
 const operationsRequiringAlTool = new Set([
   'buildAllApps',
@@ -1885,8 +1885,6 @@ function getDefaultLocalSettings() {
     certificateFile: '',
     packageOutputPath: '',
     dependenciesPaths: [],
-    recordingsPath: '',
-    pageScriptTestResultsPath: '',
     pageScriptTestHeaded: 'false',
     configurations: getDefaultLocalConfigurations()
   };

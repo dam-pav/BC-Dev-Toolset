@@ -33,6 +33,17 @@ test('extension local settings and schema defaults separate manual Dev and autom
   assert.equal(schema.properties.configurations.default[0].autoRestoreBackup, true);
 });
 
+test('extension-generated local settings omit deprecated page script paths', () => {
+  const source = fs.readFileSync(path.join(repositoryRoot, 'vscode-extension', 'extension.js'), 'utf8'); // nosemgrep -- fixed source contained by the repository root
+  const defaultFunctions = source.match(/^function getDefaultLocal\w+\([^]*?\n}/gm);
+  assert.ok(defaultFunctions);
+  const context = vm.createContext({ getWorkspaceName: () => 'Sample Project' });
+  const settings = vm.runInContext(`${defaultFunctions.join('\n')}\ngetDefaultLocalSettings()`, context);
+  for (const key of ['recordingsPath', 'pageScriptTestResultsPath']) {
+    assert.equal(Object.hasOwn(settings, key), false, key);
+  }
+});
+
 test('extension fallback adds missing defaults, preserves custom values and reports case-insensitive container conflicts', () => {
   const source = fs.readFileSync(path.join(repositoryRoot, 'vscode-extension', 'extension.js'), 'utf8'); // nosemgrep -- fixed segments resolve beneath the trusted repository root
   const defaultFunctions = source.match(/^function getDefaultLocal\w+\([^]*?\n}/gm);
@@ -772,7 +783,7 @@ test('runtime synchronization state includes an explicit content revision', () =
     path.join(repositoryRoot, 'vscode-extension', 'extension.js'), 'utf8');
 
   const revision = Number(extensionSource.match(/const runtimeToolsetRevision = (\d+);/)?.[1]);
-  assert.equal(revision, 81, 'Bundled runtime changes must increment the synchronization revision');
+  assert.equal(revision, 82, 'Bundled runtime changes must increment the synchronization revision');
   assert.match(extensionSource, /`\$\{extensionVersion\}\.\$\{runtimeToolsetRevision\}\|\$\{getToolsetPath\(\)\}`/);
 });
 
@@ -783,7 +794,7 @@ test('the runtime revision resynchronizes an already installed extension version
   const syncKeyFunction = extensionSource.match(/^function getRuntimeSyncStateKey\([^]*?\n}/m)?.[0];
   const synchronizeFunction = extensionSource.match(/^async function syncRuntimeToolsetAfterExtensionUpdate\([^]*?\n}/m)?.[0];
   assert.ok(revisionDeclaration && syncKeyFunction && synchronizeFunction);
-  const previousKey = '1.11.18.80|fixture-runtime';
+  const previousKey = '1.11.18.81|fixture-runtime';
   let storedKey = previousKey;
   let syncCount = 0;
   const updates = [];
@@ -807,7 +818,7 @@ test('the runtime revision resynchronizes an already installed extension version
   vm.runInContext(`${revisionDeclaration}\n${syncKeyFunction}\n${synchronizeFunction}`, context);
   await vm.runInContext('syncRuntimeToolsetAfterExtensionUpdate(extensionContext)', context);
   assert.equal(syncCount, 1, 'Old revision must refresh complete runtime files even when the extension version is unchanged');
-  assert.deepEqual(updates, ['1.11.18.81|fixture-runtime']);
+  assert.deepEqual(updates, ['1.11.18.82|fixture-runtime']);
   assert.notEqual(storedKey, previousKey);
   await vm.runInContext('syncRuntimeToolsetAfterExtensionUpdate(extensionContext)', context);
   assert.equal(syncCount, 1, 'An already refreshed runtime must not be synchronized again');

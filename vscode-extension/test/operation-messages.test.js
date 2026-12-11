@@ -618,6 +618,8 @@ for (const mode of ['container', 'stopped', 'unhealthy', 'service', 'invalid', '
       assert.equal(result.Events[3], 'docker');
       if (mode === 'readiness-error') {
         assert.match(result.Failure, /source container readiness.*No SQL backup was started.*Check Docker/s);
+        assert.match(result.Failure, /Could not invoke Docker for container inspection.*Check the active Docker context/s);
+        assert.doesNotMatch(result.Failure, /private readiness error/);
         assert.ok(!result.Events.some(event => event.startsWith('container:')));
       } else {
         assert.equal(result.Events.filter(event => event.startsWith('container:')).length, 1);

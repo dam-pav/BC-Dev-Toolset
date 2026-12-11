@@ -459,7 +459,7 @@ The Tests group contains three operations:
 - *Select AL test codeunits* is a standalone VS Code command that groups workspace test codeunits by app and saves the selection in `test-codeunit-selection.json` beside the configured `bcDevToolset.localSettingsPath`. Before a manual run, choose Yes to open the picker or No to run all tests and keep the saved selection. Cancelling the picker uses the previous selection when one exists. With no previous selection, cancelling stops the run before launch.
 - Agents call `bc_dev_toolset_invoke_tests` with `execute: false` to get the app-grouped source catalog and all run questions. Then call with `execute: true` and answer every named question, including the conditional questions. Include `codeunitIds` for a focused run or omit it to run all workspace tests. MCP runs use the scope from the call. The catalog and picker flag source codeunits that may depend on AL preprocessor symbols. The operation checks the full selection against the deployed apps before running any tests and reports the effective scope.
 - Selective isolation is not restricted to any Business Central platform version. Compatibility is determined by the available test-tool and BcContainerHelper capabilities. Because a test-tool page can replace its extension selection when a range is applied, the Toolset discovers by extension first and sends only that app's discovered IDs in each pass's explicit range, including default isolated runs. After a non-isolated pass (also on failure), a no-test reset selects runner `130450` and range `0`, clearing the persistent DEFAULT suite selection without executing tests. BcContainerHelper must support extension discovery, `testCodeunitRange`, and `testRunnerCodeunitId`; no weaker-isolation fallback is used.
-- *Run page script tests* runs page scripting recordings from *recordingsPath* and writes results to *pageScriptTestResultsPath*.
+- *Run page script tests* replays the owning AL-Go project's recordings or the configured recordings directory and writes results to *pageScriptTestResultsPath*. The VS Code command and MCP operation use the same [page scripting settings](#page-scripting-settings).
 - *AL Runner Test* is a BC Dev Toolset feature based on Stefan Maron's [BusinessCentral.AL.Runner](https://github.com/StefanMaron/BusinessCentral.AL.Runner) tool. It invokes the standalone tool once and passes every workspace folder containing an *app.json* file as a bundle directory. The operation resolves the configured Container platform matching the workspace `app.json` application baseline, then passes that exact release's major and minor through `--bc-version`; mixed baselines or missing targets stop before execution. Unlike the other test operations, it does not build or prepare a Docker container.
 
 The AL test tool and page script operations run only in a Docker container selected from configurations whose *serverType* is `Container`, *targetType* is `Test`, *includeTestToolkit* is `true`, and *container* is not empty. Dev, Production, and unspecified target roles are never eligible for automated tests. The AL Runner also resolves only Test-role Container configurations, but does not require a test toolkit because it does not use the BC container. Both container test operations build workspace apps before accessing containers, then prepare the baseline-matching container and deploy dependencies and workspace apps before executing tests.
@@ -671,6 +671,32 @@ Each `configurations` entry can contain:
 | `serverConfiguration`                                        | List of `KeyName` and `KeyValue` pairs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 Container artifact type comes from workspace apps' `app.json` targets: if any app targets `OnPrem`, the container uses OnPrem artifacts; otherwise it uses Sandbox artifacts. Container launch entries use that same type. Cloud launch entries use Sandbox and are skipped for apps targeting `OnPrem`. An omitted app target defaults to `Cloud`. Existing configuration `environmentType` entries are ignored and can be removed.
+
+#### Page scripting settings
+
+| Setting | Description |
+| --- | --- |
+| `recordingsPath` | Existing directory containing `.yml` recordings. Used when no owning AL-Go project supplies an effective recording selection. |
+| `pageScriptTestResultsPath` | Existing directory for local replay reports. Compatibility runs write each target's reports under a separate `BC-<platform>` subdirectory. |
+
+Set these paths under `settings.bcDevToolset` in the shared `.code-workspace` file. Relative values are based on the directory that contains the workspace file.
+
+```json
+{
+  "settings": {
+    "bcDevToolset": {
+      "recordingsPath": "Sales.Tests/recordings",
+      "pageScriptTestResultsPath": "test-results/page-scripts"
+    }
+  }
+}
+```
+
+In an AL-Go workspace, replay finds the projects that own the workspace apps. A non-empty effective `pageScriptingTests` selection takes priority over `recordingsPath`. Put specifications such as `Sales.Tests/recordings/*.yml` in AL-Go settings. Each specification is resolved relative to its owning project, including entries inherited from repository settings. A directory selects its immediate `.yml` files. Explicit files and wildcards can also select `.yaml` recordings. Replay reports an invalid or unmatched specification before building or testing. [AL-Go settings reference](https://github.com/microsoft/AL-Go/blob/main/Scenarios/settings.md#basic-project-settings)
+
+The local run uses the AL-Go settings files available in the checkout, including the `localDevEnv` workflow and current user's layers. When present, it uses supplied AL-Go environment variables and GitHub workflow context. CI values available only on GitHub can change the selection there. Compare runs using the same effective settings. Local report output comes from `pageScriptTestResultsPath`.
+
+To migrate, move `recordingsPath` and `pageScriptTestResultsPath` from `.bcdevtoolset/settings.json` into `settings.bcDevToolset`. Rebase any relative paths to the shared workspace file and create the results directory before running replay. For each path with no applicable shared setting, an existing local value still works as a deprecated fallback.
 
 ### Local settings
 
