@@ -39,7 +39,8 @@ function addGitApplicationPath(env, alias) {
 const replayStub = `
 const fs = require('node:fs');
 const path = require('node:path');
-const [pattern, resultDir, startAddress] = process.argv.slice(2);
+const pattern = process.env.bc_player_tests;
+const [resultDir, startAddress] = process.argv.slice(2);
 // bc-replay's glob library supports brace expansion over absolute paths.
 const patterns = pattern.startsWith('{') && pattern.endsWith('}') ? pattern.slice(1, -1).split(',') : [pattern];
 const files = [...new Set(patterns.flatMap(entry => fs.globSync(path.normalize(entry))))];
@@ -122,7 +123,15 @@ function replay {
         $index++
         $values[$argument] = $args[$index]
     }
-    & node $env:BC_PAGE_TEST_REPLAY_STUB $values['-Tests'] $values['-ResultDir'] $values['-StartAddress']
+    # Replay.ps1 passes its glob to Playwright through the environment.
+    # A native argument would let PowerShell expand it first on Linux.
+    $previousPattern = $env:bc_player_tests
+    try {
+        $env:bc_player_tests = $values['-Tests']
+        & node $env:BC_PAGE_TEST_REPLAY_STUB $values['-ResultDir'] $values['-StartAddress']
+    } finally {
+        $env:bc_player_tests = $previousPattern
+    }
     if ($env:BC_PAGE_TEST_THROW_ON_FAILURE -eq 'true' -and $LASTEXITCODE -ne 0) {
         throw 'Unreviewed replay wrapper error after native failure'
     }
@@ -132,9 +141,12 @@ function replay {
 function fixture(t, {
   shared = {}, legacy = {}, project = {}, repo = {}, files = {}, noLocalSettings = false,
   folders = [{ path: 'Sales/Sales.Tests' }], workspaceLocation = 'Sales.code-workspace',
-  initializeGit = false, includeReplayPackage = true, gitOrigin,
+  initializeGit = false, includeReplayPackage = true, gitOrigin, temporaryDirectory = os.tmpdir(),
 } = {}) {
-  const root = authorizeRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'bc-page-settings-')), 'Page scripting test fixture');
+  const tempRoot = authorizeRoot(temporaryDirectory, 'Temporary directory');
+  const ownedRoot = fs.mkdtempSync(resolveWithinRoot(tempRoot, 'bc-page-settings-'));
+  // Windows may supply an 8.3 temp path while PowerShell and replay report its physical spelling.
+  const root = authorizeRoot(fs.realpathSync.native(ownedRoot), 'Page scripting test fixture'); // nosemgrep -- canonicalizes the owned mkdtemp directory before deriving contained child paths
   t.after(() => fs.rmSync(root, { force: true, recursive: true })); // nosemgrep -- test owns the normalized temporary root
   const at = (...segments) => resolveWithinRoot(root, ...segments);
   const write = (relative, content) => {
@@ -311,6 +323,21 @@ function assertReplay(result, recordings, resultDir) {
 
 const sharedPaths = { recordingsPath: 'shared/recordings', pageScriptTestResultsPath: 'shared/results' };
 const legacyPaths = { recordingsPath: 'local/recordings', pageScriptTestResultsPath: 'local/results' };
+
+test('fixture paths resolve a temporary directory alias before replay compares exact results paths', async t => {
+  const tempRoot = authorizeRoot(os.tmpdir(), 'Temporary directory');
+  const ownedParent = fs.mkdtempSync(resolveWithinRoot(tempRoot, 'bc-page-settings-alias-'));
+  const parent = authorizeRoot(fs.realpathSync.native(ownedParent), 'Owned temporary alias fixture'); // nosemgrep -- canonicalizes only the owned mkdtemp directory
+  t.after(() => fs.rmSync(parent, { force: true, recursive: true })); // nosemgrep -- test owns this temporary parent and its children
+  const physicalDirectory = resolveWithinRoot(parent, 'physical-temp');
+  const alias = resolveWithinRoot(parent, 'alias-temp');
+  fs.mkdirSync(physicalDirectory); // nosemgrep -- directory is contained in the owned temporary parent
+  fs.symlinkSync(physicalDirectory, alias, 'junction'); // nosemgrep -- the target and alias are contained in the owned temporary parent
+
+  const f = fixture(t, { shared: sharedPaths, temporaryDirectory: alias });
+  assert.equal(path.dirname(f.at()), physicalDirectory);
+  assertReplay(await f.run(), ['shared'], f.at('repo/shared/results'));
+});
 
 for (const mcp of [false, true]) {
   const caller = mcp ? 'MCP terminal capture' : 'VS Code terminal command';
