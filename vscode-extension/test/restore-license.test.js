@@ -466,7 +466,11 @@ for (const restoreFails of [false, true]) {
       function Test-DockerProcess {}
       function New-TestExecutionContainerIfMissing {$false}
       function Ensure-ConfiguredContainers {}
-      function Test-DockerContainerRunning {$true}
+      function Get-ConfiguredContainerState {
+        param($ContainerName)
+        if ($ContainerName -cne 'selected') { throw 'UNEXPECTED TEST CONTAINER' }
+        @{Status='running'}
+      }
       function Assert-BcTestContainerPlatform {'27.0.0.0'}
       function Test-AutoRestoreBeforeTest {$true}
       function Restore-TestContainerBackupIfExists {

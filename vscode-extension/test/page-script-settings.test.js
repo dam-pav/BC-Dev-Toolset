@@ -9,10 +9,32 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { authorizeRoot, resolveWithinRoot } = require('../path-security');
 
-const repositoryRoot = path.resolve(__dirname, '../..');
-const extensionSource = fs.readFileSync(path.join(__dirname, '../extension.js'), 'utf8');
+const repositoryRoot = authorizeRoot(path.resolve(__dirname, '../..'), 'Repository root');
+const extensionPath = resolveWithinRoot(repositoryRoot, 'vscode-extension', 'extension.js');
+const extensionSource = fs.readFileSync(extensionPath, 'utf8'); // nosemgrep -- fixed extension source validated within the authorized repository root
 const operations = require('../../operations/operations.json');
 const localKeys = ['recordingsPath', 'pageScriptTestResultsPath'];
+
+function addGitApplicationPath(env, alias) {
+  const command = 'Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -ExpandProperty Source';
+  const lookup = environment => {
+    const result = spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
+      env: environment, encoding: 'utf8', windowsHide: true, timeout: 10000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    return result.stdout.trim().split(/\r?\n/);
+  };
+  const [gitPath] = lookup(env);
+  const gitDirectory = authorizeRoot(path.dirname(gitPath), 'Git application directory');
+  fs.symlinkSync(gitDirectory, alias, 'junction'); // nosemgrep -- the test creates an alias inside its authorized fixture to the installed Git application directory
+  const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') || 'PATH';
+  const updated = { ...env, [pathKey]: [gitDirectory, alias, env[pathKey]].join(path.delimiter) };
+  const candidates = lookup(updated).map(file => path.normalize(file));
+  assert.ok(candidates.includes(path.normalize(gitPath)), 'PowerShell finds the installed Git application');
+  assert.ok(candidates.includes(path.join(alias, path.basename(gitPath))), 'PowerShell finds a second Git application through the PATH alias');
+  return updated;
+}
 
 const replayStub = `
 const fs = require('node:fs');
@@ -41,13 +63,48 @@ function Request-TestExecutionContainerSelection {
     }
     [pscustomobject]@{Targets=$targets}
 }
-function Initialize-TestExecutionContainer {
-    param($scriptPath, $settingsJSON, $workspaceJSON, $Selection)
-    Write-Host "PREPARE TARGET $($Selection.Configuration.container)"
-    $targetSettings = Copy-BcDevToolsetPsObject -InputObject $settingsJSON
-    $targetSettings.configurations = @($Selection.Configuration)
-    $targetSettings | Add-Member -NotePropertyName bcDevToolsetActualPlatformVersion -NotePropertyValue $Selection.Platform
-    $targetSettings
+if ($env:BC_PAGE_TEST_PREPARATION_FAILURE) {
+    function Get-Process {
+        param([string]$Name)
+        if ($Name -eq 'dockerd') { [pscustomobject]@{ ProcessName='dockerd' } }
+    }
+    function docker {
+        if ($env:BC_PAGE_TEST_PREPARATION_FAILURE -eq 'engine' -and $args[0] -eq 'info') {
+            Write-Host 'DOCKER ENGINE PROBE'
+            $global:LASTEXITCODE = 17
+            return 'unreviewed-docker-backend-payload'
+        }
+        if ($args[0] -ne 'version') { throw 'Unexpected Docker command' }
+        Write-Host 'DOCKER VERSION PROBE'
+        $global:LASTEXITCODE = 0
+        $dockerOS = if ($env:BC_PAGE_TEST_PREPARATION_FAILURE -eq 'linux') { 'linux' } else { 'windows' }
+        "$dockerOS/28.1.1/28.1.1"
+    }
+    function New-TestExecutionContainerIfMissing {
+        if ($env:BC_PAGE_TEST_PREPARATION_FAILURE -ne 'linux') { return $false }
+        Write-Host 'CONTAINER PREPARATION CONTINUED'
+        throw 'Unexpected container creation attempt'
+    }
+    if ($env:BC_PAGE_TEST_PREPARATION_FAILURE -ne 'engine') {
+        function Ensure-ConfiguredContainers {}
+    }
+    function Get-ConfiguredContainerState {
+        Write-Host 'CONTAINER STATE PROBE'
+        @{ Status='exited' }
+    }
+    function Assert-BcTestContainerPlatform {
+        Write-Host 'CONTAINER PREPARATION CONTINUED'
+        throw 'Unexpected platform check'
+    }
+} else {
+    function Initialize-TestExecutionContainer {
+        param($scriptPath, $settingsJSON, $workspaceJSON, $Selection)
+        Write-Host "PREPARE TARGET $($Selection.Configuration.container)"
+        $targetSettings = Copy-BcDevToolsetPsObject -InputObject $settingsJSON
+        $targetSettings.configurations = @($Selection.Configuration)
+        $targetSettings | Add-Member -NotePropertyName bcDevToolsetActualPlatformVersion -NotePropertyValue $Selection.Platform
+        $targetSettings
+    }
 }
 function Test-DockerContainerExists { $true }
 function Get-BcContainerUrl { param($containerName) "http://$containerName/BC/" }
@@ -75,7 +132,7 @@ function replay {
 function fixture(t, {
   shared = {}, legacy = {}, project = {}, repo = {}, files = {}, noLocalSettings = false,
   folders = [{ path: 'Sales/Sales.Tests' }], workspaceLocation = 'Sales.code-workspace',
-  initializeGit = false, includeReplayPackage = true,
+  initializeGit = false, includeReplayPackage = true, gitOrigin,
 } = {}) {
   const root = authorizeRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'bc-page-settings-')), 'Page scripting test fixture');
   t.after(() => fs.rmSync(root, { force: true, recursive: true })); // nosemgrep -- test owns the normalized temporary root
@@ -100,10 +157,17 @@ function fixture(t, {
   fs.mkdirSync(at('npm'), { recursive: true }); // nosemgrep -- package root is inside the test-owned fixture
   if (includeReplayPackage) write('npm/@microsoft/bc-replay/package.json', {});
   write('repo/.github/AL-Go-Settings.json', repo);
-  if (initializeGit) {
+  if (initializeGit || gitOrigin) {
     const initialized = spawnSync('git', ['init', '--quiet'], { cwd: at('repo'), encoding: 'utf8', windowsHide: true });
     assert.ifError(initialized.error);
     assert.equal(initialized.status, 0, initialized.stderr || initialized.stdout);
+  }
+  if (gitOrigin) {
+    const configured = spawnSync('git', ['remote', 'add', 'origin', gitOrigin], {
+      cwd: at('repo'), encoding: 'utf8', windowsHide: true,
+    });
+    assert.ifError(configured.error);
+    assert.equal(configured.status, 0, configured.stderr || configured.stdout);
   }
   for (const [name, settings] of Object.entries({ Sales: project, Unrelated: { pageScriptingTests: ['other.yml'] } })) {
     write(`repo/${name}/.AL-Go/settings.json`, settings);
@@ -128,6 +192,7 @@ function fixture(t, {
   async function run({
     mcp = false, compatibility = false, failHost = '', throwOnReplayFailure = false, useWorkspaceCwd = true,
     workflow = 'localDevEnv', actor = 'fixture-user', alGoEnvSettings,
+    githubRepository = '', preparationFailure = '', multipleGitApplications = false,
   } = {}) {
     const quotePowerShellArgument = value => `'${String(value).replaceAll("'", "''")}'`;
     const resultPath = at('mcp.json');
@@ -195,7 +260,7 @@ function fixture(t, {
     const result = spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', commandWithExit], {
       cwd: useWorkspaceCwd ? workspace : runtime, encoding: 'utf8', windowsHide: true, timeout: 20000,
       env: {
-        ...process.env,
+        ...(multipleGitApplications ? addGitApplicationPath(process.env, at('git-path-alias')) : process.env),
         BCDEVTOOLSET_TEST_SUITE: '',
         ALGoOrgSettings: '',
         ALGoRepoSettings: '',
@@ -203,6 +268,7 @@ function fixture(t, {
         ALGoEnvName: '',
         GITHUB_WORKFLOW: workflow,
         GITHUB_ACTOR: actor,
+        GITHUB_REPOSITORY: githubRepository,
         BC_USER: 'original-test-user',
         BC_PASSWORD: 'original-test-password',
         BC_PAGE_TEST_NODE: process.execPath,
@@ -210,6 +276,7 @@ function fixture(t, {
         BC_PAGE_TEST_REPLAY_STUB: at('replay-stub.cjs'),
         BC_PAGE_TEST_FAIL_HOST: failHost,
         BC_PAGE_TEST_THROW_ON_FAILURE: String(throwOnReplayFailure),
+        BC_PAGE_TEST_PREPARATION_FAILURE: preparationFailure,
       }
     });
     assert.ifError(result.error);
@@ -351,7 +418,7 @@ test('a workspace spanning two AL-Go projects resolves each project from its own
   assertReplay(await f.run(), ['sales', 'unrelated'], f.at('repo/shared/results'));
 });
 
-test('a nested workspace inherits AL-Go recording selection from its actual Git root', async t => {
+test('a nested workspace finds its Git root when PATH has multiple Git applications', async t => {
   const f = fixture(t, {
     initializeGit: true,
     workspaceLocation: 'Sales/Sales.code-workspace',
@@ -364,7 +431,8 @@ test('a nested workspace inherits AL-Go recording selection from its actual Git 
       'Sales/results/.gitkeep': '',
     }
   });
-  assertReplay(await f.run({ useWorkspaceCwd: false }), ['inherited from Git root'], f.at('repo/Sales/results'));
+  assertReplay(await f.run({ useWorkspaceCwd: false, multipleGitApplications: true }),
+    ['inherited from Git root'], f.at('repo/Sales/results'));
 });
 
 test('effective AL-Go settings apply matching project and workflow conditions from repository settings', async t => {
@@ -381,6 +449,26 @@ test('effective AL-Go settings apply matching project and workflow conditions fr
   });
   assertReplay(await f.run({ workflow: 'CI/CD' }), ['conditional'], f.at('repo/shared/results'));
 });
+
+for (const [source, githubRepository, gitOrigin] of [
+  ['GitHub workspace context', 'contoso/Sales', undefined],
+  ['local Git origin', '', 'https://github.com/owner/Sales.git'],
+]) {
+  test(`AL-Go matches a short repository-name condition from ${source}`, async t => {
+    const f = fixture(t, {
+      shared: sharedPaths,
+      gitOrigin,
+      repo: {
+        conditionalSettings: [
+          { repositories: ['Other'], settings: { pageScriptingTests: ['unrelated.yml'] } },
+          { repositories: ['Sales'], settings: { pageScriptingTests: ['selected.yml'] } },
+        ]
+      },
+      files: { 'Sales/selected.yml': 'short repository selection' },
+    });
+    assertReplay(await f.run({ githubRepository }), ['short repository selection'], f.at('repo/shared/results'));
+  });
+}
 
 test('ALGoEnvSettings supplies AL-Go recording selection without an environment name', async t => {
   const f = fixture(t, {
@@ -524,6 +612,50 @@ test('missing global replay package fails with installation guidance and no repl
   assert.match(result.stdout, /global @microsoft\/bc-replay package was not found/i);
   assert.match(result.stdout, /Run the 'Install prerequisites' operation.*Replay did not start/i);
   assert.doesNotMatch(result.stdout, /REPLAY |DONE|Exception:|At line:/);
+  assert.deepEqual(result.invocations, []);
+});
+
+test('page script replay reports Docker Linux mode and stops target preparation', async t => {
+  const f = fixture(t, { shared: sharedPaths });
+  const result = await f.run({ preparationFailure: 'linux', mcp: true });
+  assert.equal(result.captured.status, 'failed');
+  assert.equal(result.captured.exitCode, 1, result.stdout + result.stderr);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout, /DOCKER VERSION PROBE/);
+  assert.match(result.stdout, /FAILURE HEADING COLOR: Red/);
+  assert.match(result.stdout, /Page script target 'Test 26'.*failed: Docker is running Linux containers.*switch.*Windows containers/i);
+  assert.match(result.captured.output, /Docker.*running.*Linux containers/i);
+  assert.match(result.captured.output, /switch.*Windows containers/i);
+  assert.doesNotMatch(result.stdout, /CONTAINER STATE PROBE|CONTAINER PREPARATION CONTINUED|REPLAY |DONE|Exception:|At line:/);
+  assert.deepEqual(result.invocations, []);
+});
+
+test('page script replay reports that the selected test container is stopped', async t => {
+  const f = fixture(t, { shared: sharedPaths });
+  const result = await f.run({ preparationFailure: 'stopped' });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout, /CONTAINER STATE PROBE/);
+  assert.match(result.stdout, /FAILURE HEADING COLOR: Red/);
+  assert.match(result.stdout, /Page script target 'Test 26'.*failed:.*bc26.*(?:not running|stopped)/i);
+  assert.match(result.stdout, /check.*Docker state and startup logs before retrying/i);
+  assert.match(result.stdout, /Restore, app deployment, and test execution did not start/i);
+  assert.doesNotMatch(result.stdout, /CONTAINER PREPARATION CONTINUED|REPLAY |DONE|Exception:|At line:/);
+  assert.deepEqual(result.invocations, []);
+});
+
+test('page script replay reports the Docker readiness exit code without the backend payload', async t => {
+  const f = fixture(t, { shared: sharedPaths });
+  const result = await f.run({ preparationFailure: 'engine', mcp: true });
+  assert.equal(result.captured.status, 'failed');
+  assert.equal(result.captured.exitCode, 1, result.stdout + result.stderr);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout, /DOCKER ENGINE PROBE/);
+  assert.match(result.stdout, /FAILURE HEADING COLOR: Red/);
+  assert.match(result.stdout, /Page script target 'Test 26'.*failed: Docker engine inspection failed \(exit code 17\)/i);
+  assert.match(result.captured.output, /Check the active Docker context and inspect the target container state before retrying/i);
+  assert.doesNotMatch(result.stdout + result.captured.output, /unreviewed-docker-backend-payload/);
+  assert.doesNotMatch(result.stdout, /CONTAINER STATE PROBE|CONTAINER PREPARATION CONTINUED|REPLAY |DONE|Exception:|At line:/);
   assert.deepEqual(result.invocations, []);
 });
 

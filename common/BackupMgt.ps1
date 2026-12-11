@@ -2341,9 +2341,10 @@ function Export-SqlBackupSet {
         $selection = Select-SqlBackupConfigurations -scriptPath $scriptPath -settingsJSON $settingsJSON
         if ($selection.Source.serverType -eq 'Container') {
             $stage = 'source container readiness'
-            $state = 'No SQL backup was started. The selected source container may have been started or restarted.'
+            $state = 'No SQL backup was started. No startup or restart of the selected source container was requested.'
             $recovery = 'Check Docker is running with Windows containers and inspect the selected source container health; create missing containers separately before retrying.'
             Test-DockerProcess
+            $state = 'No SQL backup was started. The selected source container may have been started or restarted.'
             $ready = @()
             Ensure-ConfiguredContainers -SettingsJSON @{configurations=@($selection.Source)} -SkipBcDataProvisioning -ReadyContainerNames ([ref]$ready)
             if ($selection.Source.container -notin $ready) {
@@ -2359,7 +2360,13 @@ function Export-SqlBackupSet {
             Export-BcServiceSqlBackupSet -scriptPath $scriptPath -settingsJSON $settingsJSON -Selection $selection
         }
     } catch {
-        if ($_.Exception.Data['BcDevToolsetExpectedFailure']) { throw }
+        if ($_.Exception.Data['BcDevToolsetExpectedFailure']) {
+            if ($stage -eq 'source container readiness' -and
+                $_.Exception.Data['Stage'] -in @('Docker readiness', 'Docker container readiness')) {
+                throw (New-BcExpectedFailure -Stage $stage -Message "SQL backup failed during $stage. $($_.Exception.Message) $state $recovery")
+            }
+            throw
+        }
         $status = $_.Exception.HResult
         throw (New-BcExpectedFailure -Stage $stage -Message "SQL backup failed during $stage. Error code: $status. The underlying cause has not been established from safe structured diagnostics. $state $recovery")
     }

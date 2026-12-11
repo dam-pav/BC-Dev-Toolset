@@ -185,9 +185,17 @@ function New-TestExecutionContainerIfMissing {
         [PSObject] $configuration
     )
 
-    $null = docker container inspect $configuration.container 2>$null
-    if ($LASTEXITCODE -eq 0) {
+    try {
+        $null = Get-ConfiguredContainerState -ContainerName $configuration.container
         return $false
+    } catch {
+        if (-not $_.Exception.Data['DockerContainerMissing']) {
+            $reason = if ($_.Exception.Data['BcDevToolsetExpectedFailure']) { $_.Exception.Message } else {
+                'Docker did not confirm the configured test container identity. Check the active Docker context and target before retrying.'
+            }
+            throw (New-BcExpectedFailure -Stage 'test container discovery' -Message (
+                "$reason Artifact cleanup, container creation, and test execution did not start."))
+        }
     }
 
     Write-Host "Container '$($configuration.container)' does not exist. Creating it before executing tests." -ForegroundColor Yellow
@@ -225,7 +233,8 @@ function New-TestExecutionContainerIfMissing {
         -deferInitialBackupExport $true
 
     if ($success -ne $true) {
-        throw "Container '$($configuration.container)' could not be created."
+        throw (New-BcExpectedFailure -Stage 'test container creation' -Message (
+            "Container '$($configuration.container)' could not be created. Review the container creation output and check whether the target exists before retrying. App deployment and test execution did not start."))
     }
 
     Write-Host ""
@@ -233,8 +242,10 @@ function New-TestExecutionContainerIfMissing {
     Update-ContainerServerConfiguration `
         -settingsJSON $testSettings
 
-    if (-not (Test-DockerContainerRunning -containerName $configuration.container)) {
-        throw "Container '$($configuration.container)' was created but is not running."
+    $createdState = Get-ConfiguredContainerState -ContainerName $configuration.container
+    if ($createdState.Status -ne 'running') {
+        throw (New-BcExpectedFailure -Stage 'test container readiness' -Message (
+            "Container '$($configuration.container)' was created but is not running. Inspect the new container's startup logs and resolve the startup failure before retrying. App deployment and test execution did not start."))
     }
 
     if (Test-ShouldExportInitialTestContainerBackup `
@@ -337,8 +348,10 @@ function Initialize-TestExecutionContainer {
     # restore have completed. Container readiness itself must not publish apps.
     Ensure-ConfiguredContainers -SettingsJSON $testSettings -SkipBcDataProvisioning
 
-    if (-not (Test-DockerContainerRunning -containerName $containerName)) {
-        throw "Container '$containerName' exists but is not running."
+    $containerState = Get-ConfiguredContainerState -ContainerName $containerName
+    if ($containerState.Status -ne 'running') {
+        throw (New-BcExpectedFailure -Stage 'test container readiness' -Message (
+            "Container '$containerName' exists but is not running. Check its Docker state and startup logs before retrying. Restore, app deployment, and test execution did not start."))
     }
 
     $expectedPlatform = if ($selection.PSObject.Properties['Platform']) { [string]$selection.Platform } else {

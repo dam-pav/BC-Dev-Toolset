@@ -105,7 +105,7 @@ function ConvertTo-BcPageScriptPath {
 function Get-BcPageScriptGitValue {
     param([string] $ValidatedDirectory, [string[]] $Arguments)
 
-    $git = Get-Command git -CommandType Application -ErrorAction Ignore
+    $git = Get-Command git -CommandType Application -ErrorAction Ignore | Select-Object -First 1
     if (-not $git) { return }
     $PSNativeCommandUseErrorActionPreference = $false
     $result = & $git.Source -C $ValidatedDirectory @Arguments 2>$null
@@ -200,7 +200,8 @@ function Get-BcPageScriptAlGoSpecifications {
     $context = @{
         buildModes = 'Default'
         branches = $branch
-        repositories = $repository
+        # AL-Go compares conditional settings to the repository name without its owner.
+        repositories = ($repository -split '/')[-1]
         projects = [IO.Path]::GetRelativePath($repo, $root).Replace('\', '/')
         workflows = $workflow
         users = $user
@@ -306,10 +307,10 @@ function Find-BcPageScriptRecording {
     if (-not (Test-BcPageScriptPathWithinRoot -Root $ProjectRoot -Path $pattern)) {
         throw (New-BcPageScriptPathException 'The recording selection escapes the owning project.')
     }
-    $matches = @(Get-BcPageScriptPathItem -ValidatedPath $ProjectRoot)
+    $matchedItems = @(Get-BcPageScriptPathItem -ValidatedPath $ProjectRoot)
     foreach ($segment in ([IO.Path]::GetRelativePath($ProjectRoot, $pattern) -split '[\\/]')) {
         if ($segment -eq '.') { continue }
-        $matches = @(foreach ($directory in $matches) {
+        $matchedItems = @(foreach ($directory in $matchedItems) {
             if (-not $directory.PSIsContainer) { continue }
             if ([Management.Automation.WildcardPattern]::ContainsWildcardCharacters($segment)) {
                 foreach ($item in (Get-ChildItem -LiteralPath $directory.FullName -Force -ErrorAction Stop)) {
@@ -328,7 +329,7 @@ function Find-BcPageScriptRecording {
             }
         })
     }
-    foreach ($item in $matches) {
+    foreach ($item in $matchedItems) {
         if ($item.PSIsContainer) {
             foreach ($file in (Get-ChildItem -LiteralPath $item.FullName -File -Filter '*.yml' -Force -ErrorAction Stop)) {
                 (Get-BcPageScriptPathItem -ValidatedPath $file.FullName).FullName

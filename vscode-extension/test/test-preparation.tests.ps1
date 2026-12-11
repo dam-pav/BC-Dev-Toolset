@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../common/WorkspaceMgt.ps1')
 . (Join-Path $PSScriptRoot '../../common/TestMgt.ps1')
 $createMissingContainer = ${function:New-TestExecutionContainerIfMissing}
+$readConfiguredContainer = ${function:Get-ConfiguredContainerState}
 function Assert($condition, $message) { if (-not $condition) { throw $message } }
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('bc-test-preparation-' + [guid]::NewGuid())
 $null = New-Item -ItemType Directory -Path (Join-Path $fixtureRoot 'operations')
@@ -26,7 +27,7 @@ if ($global:failPreparationBuild) { throw 'build failed' }
     function Test-DockerProcess { $global:preparationCalls.Add('docker') }
     function New-TestExecutionContainerIfMissing { $global:preparationCalls.Add('create-if-missing'); $global:preparationContainerCreated }
     function Ensure-ConfiguredContainers { $global:preparationCalls.Add('ensure') }
-    function Test-DockerContainerRunning { $true }
+    function Get-ConfiguredContainerState { @{ Status='running' } }
     function Get-BcContainerAppInfo {
         $version = if ($global:preparationActualVersion) { $global:preparationActualVersion } elseif ($global:failPreparationPlatform) { '27.1.0.0' } else { '23.18.32409.0' }
         @([pscustomobject]@{ Name='Application'; Publisher='Microsoft'; Version=$version })
@@ -126,9 +127,21 @@ if ($global:failPreparationBuild) { throw 'build failed' }
     }
 
     # Exercise the real missing-container creator without Docker or database side effects.
-    function docker { $global:LASTEXITCODE = if ($global:preparationContainerExists) { 0 } else { 1 } }
-    function Remove-RedundantAppRegionSettings { }
-    function Clear-Artifacts { }
+    ${function:Get-ConfiguredContainerState} = $readConfiguredContainer
+    function docker {
+        if ($global:preparationInspectionUnavailable) {
+            $global:LASTEXITCODE = 17
+            return 'unreviewed-docker-inspection-payload'
+        }
+        if ($global:preparationContainerExists) {
+            $global:LASTEXITCODE = 0
+            return '{"Name":"/bc-test","State":{"Status":"running"}}'
+        }
+        $global:LASTEXITCODE = 1
+        'Error response from daemon: No such container: bc-test'
+    }
+    function Remove-RedundantAppRegionSettings { $global:preparationCalls.Add('remove-region-settings') }
+    function Clear-Artifacts { $global:preparationCalls.Add('clear-artifacts') }
     function Get-TestWorkspaceAppJson { [pscustomobject]@{ application='23.0.0.0' } }
     function New-DockerContainer {
         param($testMode, $scriptPath, $appJSON, $settingsJSON, $workspaceJSON, $selectArtifact, $pullFullArtifact,
@@ -136,6 +149,7 @@ if ($global:failPreparationBuild) { throw 'build failed' }
         Assert (-not $honorAutoRestoreBackup) 'Test-triggered creation must ignore autoRestoreBackup and create a fresh database'
         Assert $deferInitialBackupExport 'Initial backup must wait until server configuration is applied'
         $global:preparationCalls.Add('create-fresh')
+        $global:preparationContainerExists = $true
         return $true
     }
     function Update-ContainerServerConfiguration { $global:preparationCalls.Add('server-config') }
@@ -149,11 +163,27 @@ if ($global:failPreparationBuild) { throw 'build failed' }
                 $global:preparationCalls.Clear()
                 $created = & $createMissingContainer -scriptPath $fixtureRoot -settingsJSON $settings -workspaceJSON ([pscustomobject]@{}) -testSettings $settings -configuration $configuration
                 Assert ($created -eq (-not $exists)) 'Missing-container creator must report whether it created the container'
-                $expectedCalls = if ($exists) { '' } else { 'create-fresh,server-config,initial-backup' }
+                $expectedCalls = if ($exists) { '' } else { 'remove-region-settings,clear-artifacts,create-fresh,server-config,initial-backup' }
                 Assert (($global:preparationCalls -join ',') -eq $expectedCalls) 'Fresh creation must configure the server before exporting exactly one initial backup; existing containers must be left untouched'
             }
         }
     }
+
+    $global:preparationCalls.Clear()
+    $global:preparationInspectionUnavailable = $true
+    $caught = $false
+    try {
+        & $createMissingContainer -scriptPath $fixtureRoot -settingsJSON $settings -workspaceJSON ([pscustomobject]@{}) -testSettings $settings -configuration $configuration | Out-Null
+    } catch {
+        Assert ($_.Exception.Data['BcDevToolsetExpectedFailure'] -eq $true -and $_.Exception.Data['Stage'] -eq 'test container discovery') 'Uncertain inspection must report the discovery stage'
+        Assert ($_.Exception.Message -match 'container inspection failed \(exit code 17\).*target container state before retrying') 'Show the Docker inspection exit code and recovery'
+        Assert ($_.Exception.Message -notmatch 'unreviewed-docker-inspection-payload') 'Do not expose backend inspection output'
+        Assert ($_.Exception.Message -match 'Artifact cleanup, container creation, and test execution did not start') 'Describe which dependent work did not start'
+        $caught = $true
+    }
+    Assert $caught 'Uncertain inspection must fail without treating the target as missing'
+    Assert ($global:preparationCalls.Count -eq 0) 'Uncertain inspection must stop before changing app settings, clearing artifacts, or creating a container'
+    $global:preparationInspectionUnavailable = $false
 
     $exactMinorTarget = [pscustomobject]@{ name='BC27.1'; container='bcdata271' }
     $global:preparationActualVersion = '27.0.32409.0'
@@ -173,5 +203,5 @@ if ($global:failPreparationBuild) { throw 'build failed' }
         throw 'Refusing to remove a fixture outside the allocated temporary directory.'
     }
     Remove-Item -LiteralPath $resolvedFixtureRoot -Recurse -Force
-    Remove-Variable preparationCalls, failPreparationBuild, failPreparationPlatform, preparationActualVersion, failPreparationRestore, preparationFlags, preparationContainerCreated, preparationContainerExists -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable preparationCalls, failPreparationBuild, failPreparationPlatform, preparationActualVersion, failPreparationRestore, preparationFlags, preparationContainerCreated, preparationContainerExists, preparationInspectionUnavailable -Scope Global -ErrorAction SilentlyContinue
 }

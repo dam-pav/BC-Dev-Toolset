@@ -4,8 +4,8 @@
 
 - Objective and acceptance criteria are defined in [issue #200](https://github.com/dam-pav/BC-Dev-Toolset/issues/200).
 - The user approved plan revision 1 on 2026-12-11 by replying “proceed” to the request to confirm that plan.
-- The implementation phase is pushed and the independent overall reviews passed. Pull request publication is pending user authorization.
-- The user approved the tested phase commit and push by replying “proceed” to the confirmation request. The user approved the delivery record commit and push by replying “commit and push”. Opening a pull request into `main` requires separate authorization.
+- The implementation phase is pushed and the independent overall reviews passed. The validated PR repair is approved for commit and push.
+- The user approved the tested phase commit and push by replying “proceed” to the confirmation request. The user approved the delivery record commit and push by replying “commit and push”, then authorized the pull request by requesting “prepare PR”.
 - The specified installed copy of the phased-development skill was absent. The skill and its UAT reference were read from `C:/Projekti/SICOM/_code/Skills/skills/phased-development`.
 
 ## User acceptance tests
@@ -40,7 +40,7 @@ The local source-based regression uses Node.js 24.15.0, npm 11.12.1, and PowerSh
 - Primary worktree is `C:/Projekti/DAM-PAV/BC-Dev-Toolset`. It was clean on `main` at `ae6adb5` when work started.
 - Verified task branch `dam-pav/issue200` was created from `main` at `ae6adb5` in the primary worktree. The intended push destination is `origin/dam-pav/issue200`. The branch initially carried only the task records.
 - Phase commit `850036e154f7506665091eaabc75d6e08cd48204` was pushed to `origin/dam-pav/issue200`. The branch was clean and the live remote ref matched local HEAD when verified.
-- The pull request and merge into `main` are pending.
+- [PR #201](https://github.com/dam-pav/BC-Dev-Toolset/pull/201) is open into `main`. Merge is pending.
 
 ## Phase evidence
 
@@ -60,3 +60,17 @@ The local source-based regression uses Node.js 24.15.0, npm 11.12.1, and PowerSh
 - The phased-development skill requires user confirmation of the concrete staged phase. No task-scoped commit autonomy was requested.
 - Independent overall production and test reviews passed on the pushed SHA. They confirmed the eight approved UAT outcomes, all independent review repairs, and matching committed production and test inputs from the passing full regression tree. There are no unresolved findings.
 - The approved delivery record commit is `docs: record issue 200 phase delivery`. Its only change is this record.
+
+## Pull request follow-through
+
+- Delivery record commit `5b1aa61c688647420b670c46e0ee77750ef930f1` was pushed and verified before opening the PR. GitHub then advanced the PR to `166043169e34e23b40e0bf318732a046635c5e8c` with its automatic extension version update to 1.11.28. The local branch was fast-forwarded to that SHA.
+- GitHub held the PR workflows after the version bump. The explicit GitHub Actions approval started the compatibility, extension package, and version-check workflows on the new head.
+- Codacy reported two PowerShell automatic variable assignments in recording traversal and one fixture test source read lacking the repository path-containment helper. Production and test repairs were delegated separately. Full validation and commit approval are pending.
+- The automated code review identified lost recovery guidance for known Docker preparation failures and a repository-name parity issue in AL-Go conditional settings. Focused fixtures reproduced loss of the Docker diagnostic and fallback to shared recordings where a short repository name should match. Repairs also preserve the native code and stop dependent work when engine inspection fails.
+- Both Windows compatibility runs and Ubuntu package validation failed the page script fixtures on PR head `1660431`. The PowerShell transcripts showed discovery trying to invoke several Git executable paths as one command. The resolver now selects the first matching Git application in PATH order, and a fixture with two executable paths reproduced the hosted failure before the fix.
+- The repair also makes Docker identify the selected test container before treating it as missing. A status 17 inspection error reproduced the prior dependent cleanup and is now reported without exposing backend output or starting cleanup, creation, or replay.
+- The focused Node 22.24.0 run passed 51 tests with zero failures or skips. Final independent production and test reviews passed. Full local regression on the reviewed repair is in progress.
+- The first unfiltered repair regression exited 1 on staged tree `ba0a7b9bbbe7483a18605bf88fd7e5c664190963`. It recorded 1,032 passes, three failures, and two unrelated file-symlink skips. The backup readiness failure lost the backup-specific stage context. Two restore fixtures still mocked the old running-state interface. Focused repair and independent re-review are in progress.
+- Backup now keeps the source-readiness stage and backup side-effect context along with the safe Docker cause. The restore fixtures exercise their original forwarding and failure assertions with the structured inspection interface. All 156 affected tests passed and independent re-reviews cleared both repairs.
+- Final unfiltered `npm run validate` from `vscode-extension` exited 0 in 141.1 seconds on staged tree `ec137ae6a49773ebcbea6d3a1da01eb4633a63cd`, verified before and after the run. There were 1,035 passes, zero failures, and two unrelated file-symlink skips. All issue #200 and repair regressions ran. Only this record was updated after the passing run.
+- The user approved the tested repair by replying “commit and push”. The approved commit message is `fix: address page scripting PR findings` for `origin/dam-pav/issue200`. After the fix is pushed, verify the PR head, resolve the two addressed review threads, and monitor the new checks.

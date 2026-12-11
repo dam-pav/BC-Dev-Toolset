@@ -221,7 +221,10 @@ test('Docker start failures are reported and do not prevent the next container f
 });
 
 test('Docker failure and Linux mode abort before inspecting or starting targets', () => {
-  for (const response of ["throw 'daemon unavailable'", "return 'linux'"]) {
+  for (const [response, expected] of [
+    ["throw 'daemon unavailable'", /daemon unavailable/],
+    ["return 'linux'", /Start Docker in Windows container mode.*No containers were started or restarted/],
+  ]) {
     const result = run(`
       function Invoke-ConfiguredContainerDocker {
         param($DockerArguments)
@@ -233,7 +236,7 @@ test('Docker failure and Linux mode abort before inspecting or starting targets'
       catch { $message=$_.Exception.Message }
       @{Message=$message;Count=$script:calls.Count} | ConvertTo-Json -Compress
     `);
-    assert.match(result.Message, /daemon unavailable|Windows containers/);
+    assert.match(result.Message, expected);
     assert.equal(result.Count, 1);
   }
 });
