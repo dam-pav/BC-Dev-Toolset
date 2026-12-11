@@ -1400,8 +1400,6 @@ function Build-Settings {
         $defaultSettings | Add-Member -MemberType NoteProperty -Name certificateFile -Value ""
         $defaultSettings | Add-Member -MemberType NoteProperty -Name packageOutputPath -Value ""
         $defaultSettings | Add-Member -MemberType NoteProperty -Name dependenciesPaths -Value @()
-        $defaultSettings | Add-Member -MemberType NoteProperty -Name recordingsPath -Value ""
-        $defaultSettings | Add-Member -MemberType NoteProperty -Name pageScriptTestResultsPath -Value ""
         $defaultSettings | Add-Member -MemberType NoteProperty -Name pageScriptTestHeaded -Value "false"
         $defaultSettings | Add-Member -MemberType NoteProperty -Name configurations -Value @()
         $settings = $defaultSettings

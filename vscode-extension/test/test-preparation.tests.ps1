@@ -47,6 +47,12 @@ if ($global:failPreparationBuild) { throw 'build failed' }
         [pscustomobject]@{ total=1; passed=1; failed=0; skipped=0; durationSeconds=0; allPassed=$true }
     }
     function Invoke-PageScriptTests { $global:preparationCalls.Add('tests') }
+    function Resolve-BcPageScriptReplaySettings {
+        [pscustomobject]@{
+            ReplayPatterns = @((Join-Path $fixtureRoot 'recording.yml'))
+            ResultsPath = $fixtureRoot
+        }
+    }
     function Write-Done { }
     function Write-McpStageMarker { }
     function Write-McpTestReport { }

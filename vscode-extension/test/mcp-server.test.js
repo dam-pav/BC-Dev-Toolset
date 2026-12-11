@@ -182,6 +182,7 @@ async function createOperationBridgeFixture(t, handleRequest) {
     ...process.env,
     BCDEVTOOLSET_MCP_TOOL_SETTINGS: JSON.stringify({
       bc_dev_toolset_invoke_tests: true,
+      bc_dev_toolset_invoke_page_script_tests: true,
       bc_dev_toolset_build_all_apps: true
     }),
     BCDEVTOOLSET_MCP_TOOL_SETTINGS_SOURCE: '',
@@ -205,6 +206,25 @@ async function createOperationBridgeFixture(t, handleRequest) {
   }
   return { invoke, requests };
 }
+
+test('MCP returns a page script settings failure with the reviewed recovery guidance', { timeout: 10000 }, async t => {
+  const diagnostic = 'AL-Go project Sales pageScriptingTests matched no files. Correct the path in Sales/.AL-Go/settings.json before rerunning. No tests were started.';
+  const { invoke, requests } = await createOperationBridgeFixture(t, (request, response, identity) => {
+    if (request.url === '/handshake') response.end(JSON.stringify(identity));
+    else response.end(JSON.stringify({ status: 'failed', exitCode: 1, output: diagnostic }));
+  });
+  const result = await invoke({
+    execute: true, executeTestsInContainer: true,
+    clearTranslationFiles: false, clearAppFiles: false, pullFullArtifact: false
+  }, 'bc_dev_toolset_invoke_page_script_tests');
+  assert.equal(result.isError, true);
+  const output = result.content[0].text;
+  assert.match(output, /^Status: failed$/m);
+  assert.match(output, /^Exit code: 1$/m);
+  assert.ok(output.includes(diagnostic), output);
+  assert.deepEqual(requests.map(request => request.route), ['/handshake', '/run-operation']);
+  assert.equal(requests[1].body.operationId, 'invokePageScriptTests');
+});
 
 test('generic terminal operations precheck authorized workspace folders before dispatch', { timeout: 10000 }, async t => {
   const { invoke, requests } = await createOperationBridgeFixture(t, (request, response, identity) => {

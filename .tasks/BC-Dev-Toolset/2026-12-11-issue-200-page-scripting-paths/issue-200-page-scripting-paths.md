@@ -1,0 +1,59 @@
+# Issue #200 Share page scripting paths and honor AL-Go recording selection
+
+## Status
+
+- Objective and acceptance criteria are defined in [issue #200](https://github.com/dam-pav/BC-Dev-Toolset/issues/200).
+- The user approved plan revision 1 on 2026-12-11 by replying “proceed” to the request to confirm that plan.
+- The phase is approved for commit and push after full regression and independent review. The test suite exercises the real operation launcher and settings resolver using fixture workspaces with stubbed build, preparation, and replay.
+- The user approved the tested staged phase commit and push by replying “proceed” to the confirmation request. Next action is to commit as `feat: share page scripting settings and honor AL-Go selections`, push to `origin/dam-pav/issue200`, and review the cumulative change.
+- The specified installed copy of the phased-development skill was absent. The skill and its UAT reference were read from `C:/Projekti/SICOM/_code/Skills/skills/phased-development`.
+
+## User acceptance tests
+
+- The user approved [UAT revision 1](issue-200-page-scripting-paths_UAT_2026-12-11.md) on 2026-12-11 by replying “proceed” to the request to approve that revision.
+- Fixture validation covered all eight approved scenarios. Live replay was outside the approved local check scope.
+
+## Plan revision 1
+
+Use one phase for settings, replay integration, migration guidance, and regression coverage. The proposed branch is `dam-pav/issue200` from `main` at `ae6adb5` in the primary worktree. Push approved commits to `origin/dam-pav/issue200`. The current local and remote `main` agree and the proposed remote task branch was absent when checked.
+
+1. Reuse the workspace and app folder context to find the AL-Go projects whose apps the workspace runs. Apply the locally available AL-Go settings layers for each owning project, respecting AL-Go's array merge and overwrite behavior. Resolve files, directories, and wildcards from each owner's project root, deduplicate overlapping matches, and exclude unrelated projects. Document how CI-only settings affect comparisons with a local run. Use the existing operation entry points and verify behavior against the [AL-Go settings reference](https://github.com/microsoft/AL-Go/blob/main/Scenarios/settings.md) and [settings reader](https://github.com/microsoft/AL-Go/blob/main/Actions/.Modules/ReadSettings.psm1).
+2. Resolve `recordingsPath` and `pageScriptTestResultsPath` independently. Prefer the effective AL-Go recording selection when present and the shared workspace values for their applicable paths, with legacy local values as fallbacks. Resolve relative shared paths from the workspace and preserve existing local path behavior. Add both shared schema properties, mark the local properties deprecated, remove them from both local settings generators, and document migration.
+3. Use a single preflight in the PowerShell operation reached by VS Code and MCP. Validate the selected recordings and results path before building, preparing containers, or launching replay. Validate path containment for project-relative specifications and validate configurable directories at the settings boundary. Report unmatched or invalid input as an expected failure with the source setting, project or workspace, corrective guidance, and failed status. Pass only the resolved recordings to the installed replay interface and keep separate output directories and outcomes for compatibility targets.
+4. Delegate production and test changes separately, reproduce the new regressions before the fix where feasible, and run focused tests on each repair. Obtain independent production and test reviews. Run unfiltered `npm run validate` from `vscode-extension` on the reviewed candidate, validate changed JSON, and run standalone `node --check vscode-extension/mcp-server.js` if that file changes. Inspect the final diff for failure propagation and path containment, then follow the commit confirmation, push, and overall review workflow.
+
+| UAT | Planned automated evidence |
+| --- | --- |
+| UAT-01 | Fixture with conflicting AL-Go, shared, and legacy settings, observed through both launch paths |
+| UAT-02 | Multi-project fixture with repository and project settings, project-relative file, directory and wildcard inputs, and a recording folder inside a test app |
+| UAT-03 | Shared-only workspace replay and output selection |
+| UAT-04 | Existing legacy-only settings replay and output selection |
+| UAT-05 | Independent shared overrides and local fallbacks for both keys |
+| UAT-06 | Launcher and MCP failed status, red failure heading, project and setting diagnostic, correction, and no build, target preparation or replay |
+| UAT-07 | Compatibility wrapper reaches two distinct results directories and preserves target outcomes using a shared results root |
+| UAT-08 | Both new settings generators omit the keys, schemas retain legacy compatibility, and the settings reference includes migration guidance |
+
+The local source-based regression uses Node.js 24.15.0, npm 11.12.1, and PowerShell 7.7.1, all available in the worktree environment. Replay 0.1.139 is installed. Exercise the launch paths with fixture workspaces and a replay stub that captures inputs, output directories, and failure status. A live Business Central web-client replay and the AL compiler matrix are outside local validation for this tooling-only change. The repository's PR workflows provide their own checks after delivery to the task branch.
+
+## Repository and delivery
+
+- Primary worktree is `C:/Projekti/DAM-PAV/BC-Dev-Toolset`. It was clean on `main` at `ae6adb5` when work started.
+- Verified task branch `dam-pav/issue200` was created from `main` at `ae6adb5` in the primary worktree. The intended push destination is `origin/dam-pav/issue200`. The branch initially carried only the task records.
+- Tests and independent phase reviews passed. The user approved the staged phase commit and push. Overall review and pull request status are pending.
+
+## Phase evidence
+
+- Test design and implementation were delegated separately. The test agent owns `vscode-extension/test`. The production agent owns the shared PowerShell operation, settings defaults and schemas, and README.
+- The production design uses one preflight before build and container preparation, preserves legacy path behavior, and passes exact recording selections to replay. The test agent will check the pre-change behavior before the source changes land where feasible.
+- Before the fix, the focused Node run for legacy-only settings and unmatched selection exited 1. Both the VS Code command and MCP capture reproduced the invalid-selection regression, reaching target preparation and emitting a raw path exception. The legacy-only case exposed a replay stub problem under repair. A first broader run also failed the shared schema assertion as expected.
+- After repairing the fixture replay stub, the same three-case run retained both intended failures and passed the legacy-only positive control. A separate pre-fix test reproduced the extension defaults discrepancy for `recordingsPath`.
+- Nine focused checks passed for invalid selections, including failed status and diagnostic propagation from VS Code and MCP, no dependent steps, invalid AL-Go types, relative path escapes, and a junction. Successful replay and the full suite are pending.
+- The first integrated focused run passed 73 of 76 checks. All new runtime acceptance cases passed. Two migration tests await the corresponding schema and defaults changes. The existing preparation regression caught a safely reportable platform mismatch that the new target error boundary masked. Production repair is in progress.
+- After the migration changes and the platform diagnostic repair, the integrated seven-file focused run passed 126 tests with zero failures and zero skips. The run covered `page-script-settings.test.js`, `test-preparation.test.js`, `mcp-server.test.js`, `compatibility-operations.test.js`, `settings-schema.test.js`, `readme-onboarding.test.js`, and `workspace-mgt.test.js`. The test reviewer was assigned the actual diff.
+- Independent test review requested coverage for Git root discovery from a nested workspace and for replay prerequisite failure, exit status, and cleanup. Independent production review reproduced Windows path normalization corrupting grouped UNC patterns and found the official replay wrapper can throw after a nonzero native exit. The respective agents are repairing the findings.
+- Targeted repair checks passed for the nested Git project, missing replay prerequisite, replay wrapper exit status and cleanup, stopped later batches, UNC path preservation, conditional workflow matching, and legacy junction paths. Production re-review verified the main repairs and requested two smaller changes for AL-Go environment and user settings.
+- The next focused run passed 130 tests and found two runtime sync assertions with stale revision constants. The test agent is updating the fixtures to exercise revision 81 to 82.
+- Both AL-Go parity changes passed their new fixtures. The runtime sync fixtures passed after updating them to exercise revision 81 to 82. The final focused run exited 0 with 134 tests passed, zero failed, and zero skipped.
+- Final independent production and test re-reviews passed with no unresolved findings. PowerShell parsed all changed scripts, changed JSON files parsed, and `node --check vscode-extension/mcp-server.js` passed.
+- Unfiltered `npm run validate` from `vscode-extension` exited 0 after 126 seconds on staged tree `2ffc53be15a80b75be8532917d9143faafda10ba`, verified before and after execution. Of 1,032 tests, 1,030 passed, zero failed, and two unrelated file-symlink tests skipped because file symlinks are unavailable. All issue #200 cases ran. Only this record was updated after the passing run.
+- The phased-development skill requires user confirmation of the concrete staged phase. No task-scoped commit autonomy was requested.

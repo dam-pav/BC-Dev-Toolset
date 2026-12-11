@@ -34,11 +34,15 @@
     },
     "recordingsPath": {
       "type": "string",
-      "description": "Path containing page scripting recordings."
+      "description": "Legacy fallback directory containing page scripting recordings.",
+      "deprecated": true,
+      "deprecationMessage": "Move recordingsPath to settings.bcDevToolset in the shared .code-workspace file."
     },
     "pageScriptTestResultsPath": {
       "type": "string",
-      "description": "Path where page script test results are written."
+      "description": "Legacy fallback directory for local page script test results.",
+      "deprecated": true,
+      "deprecationMessage": "Move pageScriptTestResultsPath to settings.bcDevToolset in the shared .code-workspace file."
     },
     "pageScriptTestHeaded": {
       "type": [
