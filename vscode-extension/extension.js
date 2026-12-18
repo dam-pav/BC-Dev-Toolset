@@ -25,6 +25,8 @@ const { createAlSymbolsMcpLaunch, findInstalledAlSymbolsServer } = require('./op
 const { assertWithinRoot, authorizeRoot, resolveWithinRoot } = require('./path-security');
 const { registerBcQualityIntegration } = require('./bcquality-vscode');
 const { registerCuratedSkillsIntegration } = require('./curated-skills-vscode');
+const { syncBuiltInSkills } = require('./built-in-skills');
+const { readAgentInstructions } = require('./agent-instructions');
 const { redactContainerHelperCommandLines } = require('./operation-output');
 const {
   MissingTestWorkspaceFolderError,
@@ -1191,24 +1193,27 @@ async function configureCodexMcp() {
   const message = result.settingError
     ? `Codex MCP configuration is current at ${result.configPath}, but VS Code could not save the automatic maintenance setting. Reload the VS Code window so the migration can retry.`
     : `Codex MCP configuration is enabled and current at ${result.configPath}. Codex global instructions are current at ${result.agentsPath}. Restart Codex to load the configured MCP servers.`;
-  const notice = [message, result.microsoftAlWarning, result.alSymbolsWarning].filter(Boolean).join(' ');
+  const notice = [message, result.microsoftAlWarning, result.alSymbolsWarning, ...result.skillFailures].filter(Boolean).join(' ');
   writeOutput(notice);
-  await (result.settingError || result.microsoftAlWarning || result.alSymbolsWarning
+  await (result.settingError || result.microsoftAlWarning || result.alSymbolsWarning || result.skillFailures.length
     ? vscode.window.showWarningMessage(notice)
     : vscode.window.showInformationMessage(notice));
-  return !result.settingError;
+  return !result.settingError && !result.skillFailures.length;
 }
 
 async function disableCodexMcp() {
   const answer = await vscode.window.showWarningMessage(
-    'Disable BC Dev Toolset Codex MCP integration and remove its managed Codex configuration and global instructions?',
+    'Disable BC Dev Toolset Codex MCP integration and remove its managed Codex configuration, global instructions, and Built-in Skills registrations?',
     { modal: true },
     'Disable'
   );
   if (answer !== 'Disable') {
     return;
   }
+  return queueCodexMcpUpdate(disableCodexMcpConfiguration);
+}
 
+async function disableCodexMcpConfiguration() {
   let configChanged;
   try {
     const configPath = getCodexConfigPath();
@@ -1229,7 +1234,16 @@ async function disableCodexMcp() {
     await vscode.window.showWarningMessage(message);
     return false;
   }
-  const agentsResult = removeCodexGlobalAgentsInstructions();
+  let agentsResult;
+  try {
+    agentsResult = removeCodexGlobalAgentsInstructions();
+  } catch (error) {
+    const message = `The Codex MCP configuration was removed, but the managed global instructions could not be removed${formatCodexMcpFailureStatus(error)}. Check the Codex home permissions and rerun Disable Codex MCP Integration.`;
+    writeOutput(message);
+    await vscode.window.showWarningMessage(message);
+    return false;
+  }
+  const skills = await maintainCodexBuiltInSkills(extensionContext, false);
   let settingError;
   try {
     await setCodexMcpIntegrationSetting(false);
@@ -1240,18 +1254,33 @@ async function disableCodexMcp() {
   }
   const message = settingError
     ? 'BC Dev Toolset Codex MCP integration was removed, but VS Code could not save the disabled setting. Reload the VS Code window and run this command again.'
-    : configChanged || agentsResult.changed
+    : configChanged || agentsResult.changed || skills.changed
       ? 'BC Dev Toolset Codex MCP integration was disabled. Restart Codex to unload the MCP server.'
       : 'BC Dev Toolset Codex MCP integration is disabled.';
-  writeOutput(message);
-  await (settingError ? vscode.window.showWarningMessage(message) : vscode.window.showInformationMessage(message));
-  return !settingError;
+  const notice = skills.failures.length
+    ? ['The Codex MCP configuration and global instructions were removed. Some Built-in Skills registrations could not be removed.', ...skills.failures,
+      settingError && 'Check VS Code User settings and rerun Disable Codex MCP Integration so the disabled setting is also saved.'].filter(Boolean).join(' ')
+    : message;
+  writeOutput(notice);
+  await (settingError || skills.failures.length ? vscode.window.showWarningMessage(notice) : vscode.window.showInformationMessage(notice));
+  return !settingError && !skills.failures.length;
+}
+
+async function maintainCodexBuiltInSkills(context, enabled) {
+  if (isExtensionDevelopmentMode()) return { changed: false, failures: [] };
+  const result = await syncBuiltInSkills({ extensionRoot: context.extensionPath, homeRoot: os.homedir(), enabled });
+  for (const failure of result.failures) writeOutput(failure);
+  return result;
 }
 
 function queueCodexMcpReconciliation(context, options = {}) {
+  return queueCodexMcpUpdate(() => reconcileCodexMcpConfiguration(context, options));
+}
+
+function queueCodexMcpUpdate(update) {
   codexMcpSyncPromise = codexMcpSyncPromise
     .catch((error) => writeOutput(`Previous Codex MCP configuration update failed: ${error.message}`))
-    .then(() => reconcileCodexMcpConfiguration(context, options));
+    .then(update);
   return codexMcpSyncPromise;
 }
 
@@ -1292,7 +1321,15 @@ async function reconcileCodexMcpConfiguration(context, options = {}) {
       if (result.settingError) {
         writeOutput(`Codex MCP disabled setting could not be saved. The migration will retry after VS Code reloads its configuration registry: ${result.settingError.message}`);
       }
-      return result;
+      if (explicitSetting !== false) return result;
+      const skills = await maintainCodexBuiltInSkills(context, false);
+      const cleanupResult = { ...result, changed: result.changed || skills.changed, skillFailures: skills.failures };
+      if (skills.failures.length) {
+        const message = skills.failures.join(' ');
+        if (options.notifyWhenChanged) await vscode.window.showWarningMessage(message);
+        cleanupResult.error = new Error(message);
+      }
+      return cleanupResult;
     } catch (error) {
       writeOutput(`Automatic Codex MCP setting migration failed: ${error.message}`);
       return { enabled: false, changed: false, error };
@@ -1311,7 +1348,9 @@ async function reconcileCodexMcpConfiguration(context, options = {}) {
       }
       writeOutput(`Codex MCP configuration was repaired, but its automatic maintenance setting could not be saved. The migration will retry after VS Code reloads its configuration registry: ${result.settingError.message}`);
     }
-    if (result.changed && options.notifyWhenChanged) {
+    if (result.skillFailures.length && options.notifyWhenChanged) {
+      await vscode.window.showWarningMessage(result.skillFailures.join(' '));
+    } else if (result.changed && options.notifyWhenChanged) {
       const message = result.settingError
         ? 'BC Dev Toolset updated the Codex MCP configuration. Reload the VS Code window so automatic maintenance can finish, then restart Codex.'
         : 'BC Dev Toolset updated the Codex MCP configuration. Restart Codex to load the current extension version.';
@@ -1373,8 +1412,10 @@ async function applyCodexMcpConfiguration(context, { repairStaleMicrosoftAl } = 
     toolsetPath,
     bridgeStateDirectory: getMcpBridgeStateDirectory(context)
   });
+  const agentInstructions = readAgentInstructions();
   const configChanged = writeFileWithBackupIfChanged(getCodexHomePath(), configPath, updatedContent, existingContent);
-  const agentsResult = ensureCodexGlobalAgentsInstructions();
+  const agentsResult = ensureCodexGlobalAgentsInstructions(agentInstructions);
+  const skills = await maintainCodexBuiltInSkills(context, true);
   const microsoftAlWarning = microsoftAl.status === 'unavailable'
     ? `Microsoft AL MCP is unavailable. ${availabilityReason} Update or reinstall the Microsoft AL Language extension, reload VS Code, and rerun Configure Codex MCP Integration.`
     : repairWarning;
@@ -1382,11 +1423,12 @@ async function applyCodexMcpConfiguration(context, { repairStaleMicrosoftAl } = 
   if (alSymbols.warning && !repairStaleMicrosoftAl) writeOutput(alSymbols.warning);
   return {
     enabled: true,
-    changed: configChanged || agentsResult.changed,
+    changed: configChanged || agentsResult.changed || skills.changed,
     configPath,
     agentsPath: agentsResult.path,
     microsoftAlWarning,
-    alSymbolsWarning: alSymbols.warning
+    alSymbolsWarning: alSymbols.warning,
+    skillFailures: skills.failures
   };
 }
 
@@ -1532,10 +1574,9 @@ function writeFileWithBackupIfChanged(authorizedRoot, filePath, content, expecte
   return true;
 }
 
-function ensureCodexGlobalAgentsInstructions() {
+function ensureCodexGlobalAgentsInstructions(section) {
   const codexHomePath = getCodexHomePath();
   const agentsPath = getCodexGlobalAgentsPath(codexHomePath);
-  const section = getCodexAgentsInstructionSection();
   const currentContent = fs.existsSync(agentsPath) ? fs.readFileSync(agentsPath, 'utf8') : '';
   const updatedContent = upsertGeneratedMarkdownSection(
     currentContent,
@@ -1571,29 +1612,6 @@ function getCodexGlobalAgentsPath(codexHomePath) {
   }
 
   return resolveWithinRoot(codexHomePath, 'AGENTS.md');
-}
-
-function getCodexAgentsInstructionSection() {
-  return [
-    '## BC Dev Toolset MCP',
-    '',
-    'For Business Central Developer\'s Toolset operations, use the Codex MCP server `bc-dev-toolset` and its direct tools named `bc_dev_toolset_*`.',
-    '',
-    'Do not duplicate supported BC Dev Toolset operations by manually inspecting Docker containers, running BcContainerHelper cmdlets, or invoking PowerShell scripts directly. If a matching `bc_dev_toolset_*` tool exists, call it first.',
-    '',
-    'Use BC Dev Toolset runtime package operations only when the user explicitly asks for runtime packages. Do not use `bc_dev_toolset_create_runtime_package` as a substitute for ordinary AL compile/build/validation; it creates deployment runtime artifacts and requires runtime-package settings such as `packageOutputPath`.',
-    '',
-    'For ordinary AL compile, build, or validation requests, call `bc_dev_toolset_build_all_apps` when it is exposed. Do not invoke an AL compiler directly while that MCP tool is available; the toolset operation carries workspace dependencies, package-cache settings, and `al.assemblyProbingPaths` needed for .NET components.',
-    '',
-    'An MCP failure is not permission to bypass the toolset. If a matching MCP operation fails, times out, reports an unavailable terminal bridge, or returns incomplete context, report that result and the corrective action instead of retrying through direct compiler, Docker, BcContainerHelper, or PowerShell commands. Use a manual fallback only when no matching MCP tool is exposed or the user explicitly requests it.',
-    '',
-    'Before any permitted AL CLI fallback, call `bc_dev_toolset_get_workspace` when available and carry its package-cache and assembly-probing settings into the compiler command. Use the platform-specific ALTool bundled with the active Microsoft AL Language extension; never use the unsigned global `al` .NET tool. If required assembly context is absent, stop instead of guessing paths.',
-    '',
-    'PowerShell and terminal commands are appropriate for work that is not covered by a `bc_dev_toolset_*` MCP tool, for reading local files, and for normal codebase maintenance.',
-    '',
-    'PowerShell-backed MCP operations require the BC Dev Toolset VS Code extension terminal bridge. If the MCP tool reports that the bridge is unavailable, tell the user to start or reload the VS Code extension host instead of falling back to a manual implementation.',
-    ''
-  ].join('\n');
 }
 
 function upsertGeneratedMarkdownSection(content, sectionId, sectionContent) {

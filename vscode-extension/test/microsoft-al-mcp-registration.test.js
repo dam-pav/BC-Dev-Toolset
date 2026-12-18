@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { readAgentInstructions } = require('../agent-instructions');
 const { authorizeRoot, resolveWithinRoot } = require('../path-security');
 
 const extensionRoot = authorizeRoot(path.resolve(__dirname, '..'), 'Extension source root');
@@ -26,6 +27,7 @@ function configureFixture(t, { enabled = false } = {}) {
   fs.writeFileSync(copilotFile, copilotContent); // nosemgrep -- contained test fixture
 
   const messages = [];
+  const warnings = [];
   const globalState = new Map();
   const host = { launcherPath: undefined };
   const configuration = {
@@ -59,10 +61,17 @@ function configureFixture(t, { enabled = false } = {}) {
         showInformationMessage: async message => { messages.push(message); },
         showWarningMessage: async (message, ...args) => {
           messages.push(message);
+          warnings.push(message);
           if (args.includes('Disable')) return 'Disable';
         }
       },
-      workspace: { getConfiguration: () => configuration, onDidChangeConfiguration: dispose }
+      workspace: {
+        getConfiguration: () => configuration,
+        onDidChangeConfiguration: callback => {
+          host.onConfigurationChange = callback;
+          return dispose();
+        }
+      }
     };
     const module = { exports: {} };
     vm.runInNewContext(`${extensionSource}
@@ -78,6 +87,12 @@ function configureFixture(t, { enabled = false } = {}) {
       process: { ...process, env: { CODEX_HOME: path.dirname(configFile), USERPROFILE: root } },
       require(name) {
         if (name === 'vscode') return vscode;
+        if (name === 'os') return { ...os, homedir: () => root };
+        if (name === './built-in-skills') return {
+          syncBuiltInSkills: options => host.syncBuiltInSkills
+            ? host.syncBuiltInSkills(options)
+            : localRequire(name).syncBuiltInSkills(options)
+        };
         if (name === 'fs') return { ...fs, writeFileSync(file, content, options) {
           fs.writeFileSync(file, content, options); // nosemgrep -- delegates the production write after its containment checks
           if (host.concurrentConfig !== undefined && file.startsWith(`${configFile}.`) && file.endsWith('.tmp')) {
@@ -108,12 +123,21 @@ function configureFixture(t, { enabled = false } = {}) {
       globalState: { get: key => globalState.get(key), update: async (key, value) => globalState.set(key, value) }
     });
     await module.exports.reconciliationSettled();
+    host.reconciliationSettled = module.exports.reconciliationSettled;
     return commands;
   };
   return {
     host,
     messages,
+    warnings,
     start,
+    changeIntegrationSetting(value) {
+      enabled = value;
+      host.onConfigurationChange({
+        affectsConfiguration: key => key === 'bcDevToolset.codexMcpIntegration.enabled'
+      });
+      return host.reconciliationSettled();
+    },
     launcherPath,
     launcher(version) {
       const file = launcherPath(version);
@@ -134,6 +158,66 @@ function configureFixture(t, { enabled = false } = {}) {
     verifyCopilotUnchanged() { assert.equal(fs.readFileSync(copilotFile, 'utf8'), copilotContent); } // nosemgrep -- contained test fixture
   };
 }
+
+test('automatic Codex opt-out reports partial skill cleanup as a failed outcome and warns the user', async t => {
+  const fixture = configureFixture(t, { enabled: true });
+  await fixture.start();
+  fixture.messages.length = 0;
+  fixture.warnings.length = 0;
+  const issue = 'Built-in Skills: remove al-agent-workflow failed (EACCES). Inspect ~/.agents/skills and its permissions, then reload VS Code.';
+  let cleanupCalls = 0;
+  fixture.host.syncBuiltInSkills = async ({ enabled }) => {
+    assert.equal(enabled, false);
+    cleanupCalls++;
+    return { changed: true, failures: [issue] };
+  };
+
+  const result = await fixture.changeIntegrationSetting(false);
+  assert.equal(cleanupCalls, 1);
+  assert.equal(result.enabled, false);
+  assert.equal(result.changed, true);
+  assert.deepEqual(result.skillFailures, [issue]);
+  assert.ok(result.error, 'partial cleanup must surface as a failed outcome');
+  assert.equal(fixture.warnings.length, 1);
+  assert.ok(fixture.warnings[0].includes(issue));
+  assert.ok(!fixture.messages.some(message => /updated the Codex MCP configuration|integration was disabled/i.test(message)));
+});
+
+test('Configure and Disable serialize built-in skills and use the shared Codex policy', { timeout: 5000 }, async t => {
+  const fixture = configureFixture(t);
+  const commands = await fixture.start();
+  const calls = [];
+  let releaseRegistration;
+  const registration = new Promise(resolve => { releaseRegistration = resolve; });
+  let signalStarted;
+  const started = new Promise(resolve => { signalStarted = resolve; });
+  fixture.host.syncBuiltInSkills = async ({ enabled }) => {
+    calls.push(enabled);
+    if (enabled) {
+      signalStarted();
+      await registration;
+    }
+    return { changed: true, failures: [] };
+  };
+
+  const configuring = commands.get('bcDevToolset.configureCodexMcp')();
+  await started;
+  const disabling = commands.get('bcDevToolset.disableCodexMcp')();
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [true], 'Disable must wait for the active registration');
+    assert.match(fixture.config(), /^\[mcp_servers\.bc-dev-toolset\]$/m);
+    assert.ok(fixture.globalInstructions().replace(/\r\n/g, '\n').includes(readAgentInstructions().replace(/\r\n/g, '\n')));
+  } finally {
+    releaseRegistration();
+  }
+  assert.equal(await configuring, true);
+  assert.equal(await disabling, true);
+  assert.deepEqual(calls, [true, false]);
+  assert.doesNotMatch(fixture.config(), /^\[mcp_servers\.bc-dev-toolset\]$/m);
+  assert.doesNotMatch(fixture.globalInstructions() || '', /BEGIN bc-dev-toolset-codex-mcp/);
+  assert.equal(fixture.integrationEnabled(), false);
+});
 
 test('Configure and Disable Codex MCP detect the installed optional server and leave Copilot unchanged', async t => {
   const fixture = configureFixture(t);
