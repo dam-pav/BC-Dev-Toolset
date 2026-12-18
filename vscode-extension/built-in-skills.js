@@ -59,7 +59,6 @@ async function readOwnership(files, marker, name) {
 async function writeOwnership(files, marker, { target, pendingTarget }) {
   const temporary = await files.checked(`${marker}.${randomUUID()}.tmp`);
   const handle = await files.open(temporary, 'wx');
-  let published = false;
   try {
     try { await handle.writeFile(JSON.stringify({ owner, target, pendingTarget }) + '\n'); }
     finally { await handle.close(); }
@@ -67,9 +66,14 @@ async function writeOwnership(files, marker, { target, pendingTarget }) {
     // Both records are confined to the same authorized agent directory without link traversal.
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- both paths are checked in the authorized Agent Skills directory.
     await fs.rename(temporary, validatedMarker); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
-    published = true;
-  } finally {
-    if (!published) await files.unlink(temporary);
+  } catch (error) {
+    try { await files.unlink(temporary); }
+    catch {
+      const failure = new SkillRegistrationFailure('The ownership record could not be published and temporary file cleanup failed. Inspect the skill directory before retrying.');
+      failure.code = error?.code;
+      throw failure;
+    }
+    throw error;
   }
 }
 

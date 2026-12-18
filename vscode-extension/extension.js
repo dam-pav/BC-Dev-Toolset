@@ -1318,11 +1318,18 @@ async function reconcileCodexMcpConfiguration(context, options = {}) {
         persistSetting: setCodexMcpIntegrationSetting,
         completeMigration: () => context.globalState.update(migrationKey, true)
       });
-      if (explicitSetting === false) await maintainCodexBuiltInSkills(context, false);
       if (result.settingError) {
         writeOutput(`Codex MCP disabled setting could not be saved. The migration will retry after VS Code reloads its configuration registry: ${result.settingError.message}`);
       }
-      return result;
+      if (explicitSetting !== false) return result;
+      const skills = await maintainCodexBuiltInSkills(context, false);
+      const cleanupResult = { ...result, changed: result.changed || skills.changed, skillFailures: skills.failures };
+      if (skills.failures.length) {
+        const message = skills.failures.join(' ');
+        if (options.notifyWhenChanged) await vscode.window.showWarningMessage(message);
+        cleanupResult.error = new Error(message);
+      }
+      return cleanupResult;
     } catch (error) {
       writeOutput(`Automatic Codex MCP setting migration failed: ${error.message}`);
       return { enabled: false, changed: false, error };

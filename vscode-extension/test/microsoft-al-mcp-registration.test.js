@@ -27,6 +27,7 @@ function configureFixture(t, { enabled = false } = {}) {
   fs.writeFileSync(copilotFile, copilotContent); // nosemgrep -- contained test fixture
 
   const messages = [];
+  const warnings = [];
   const globalState = new Map();
   const host = { launcherPath: undefined };
   const configuration = {
@@ -60,10 +61,17 @@ function configureFixture(t, { enabled = false } = {}) {
         showInformationMessage: async message => { messages.push(message); },
         showWarningMessage: async (message, ...args) => {
           messages.push(message);
+          warnings.push(message);
           if (args.includes('Disable')) return 'Disable';
         }
       },
-      workspace: { getConfiguration: () => configuration, onDidChangeConfiguration: dispose }
+      workspace: {
+        getConfiguration: () => configuration,
+        onDidChangeConfiguration: callback => {
+          host.onConfigurationChange = callback;
+          return dispose();
+        }
+      }
     };
     const module = { exports: {} };
     vm.runInNewContext(`${extensionSource}
@@ -115,12 +123,21 @@ function configureFixture(t, { enabled = false } = {}) {
       globalState: { get: key => globalState.get(key), update: async (key, value) => globalState.set(key, value) }
     });
     await module.exports.reconciliationSettled();
+    host.reconciliationSettled = module.exports.reconciliationSettled;
     return commands;
   };
   return {
     host,
     messages,
+    warnings,
     start,
+    changeIntegrationSetting(value) {
+      enabled = value;
+      host.onConfigurationChange({
+        affectsConfiguration: key => key === 'bcDevToolset.codexMcpIntegration.enabled'
+      });
+      return host.reconciliationSettled();
+    },
     launcherPath,
     launcher(version) {
       const file = launcherPath(version);
@@ -141,6 +158,30 @@ function configureFixture(t, { enabled = false } = {}) {
     verifyCopilotUnchanged() { assert.equal(fs.readFileSync(copilotFile, 'utf8'), copilotContent); } // nosemgrep -- contained test fixture
   };
 }
+
+test('automatic Codex opt-out reports partial skill cleanup as a failed outcome and warns the user', async t => {
+  const fixture = configureFixture(t, { enabled: true });
+  await fixture.start();
+  fixture.messages.length = 0;
+  fixture.warnings.length = 0;
+  const issue = 'Built-in Skills: remove al-agent-workflow failed (EACCES). Inspect ~/.agents/skills and its permissions, then reload VS Code.';
+  let cleanupCalls = 0;
+  fixture.host.syncBuiltInSkills = async ({ enabled }) => {
+    assert.equal(enabled, false);
+    cleanupCalls++;
+    return { changed: true, failures: [issue] };
+  };
+
+  const result = await fixture.changeIntegrationSetting(false);
+  assert.equal(cleanupCalls, 1);
+  assert.equal(result.enabled, false);
+  assert.equal(result.changed, true);
+  assert.deepEqual(result.skillFailures, [issue]);
+  assert.ok(result.error, 'partial cleanup must surface as a failed outcome');
+  assert.equal(fixture.warnings.length, 1);
+  assert.ok(fixture.warnings[0].includes(issue));
+  assert.ok(!fixture.messages.some(message => /updated the Codex MCP configuration|integration was disabled/i.test(message)));
+});
 
 test('Configure and Disable serialize built-in skills and use the shared Codex policy', { timeout: 5000 }, async t => {
   const fixture = configureFixture(t);

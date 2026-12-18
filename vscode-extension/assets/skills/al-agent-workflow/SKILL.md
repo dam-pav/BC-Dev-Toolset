@@ -19,18 +19,15 @@ Use the AL MCP servers for focused source and symbol work. Use BC Dev Toolset fo
 Preferred source:
 
 1. If `bc_dev_toolset_get_workspace` is available, call it first.
-2. If it returns a valid `appJsonPath`, `activeAlProjectPath`, and `workspaceFilePath`, use those values and any returned AL settings.
-3. If the tool returns missing, empty, or invalid `appJsonPath`, `activeAlProjectPath`, or `workspaceFilePath`, stop and report that workspace context is incomplete; do not guess.
-4. Do not scan folders for `app.json` or `.code-workspace` while `bc_dev_toolset_get_workspace` is available and returns valid workspace context.
+2. Use the returned workspace folders and effective AL settings. Use `activeAlProjectPath` and `appJsonPath` to identify the intended app when the operation targets a specific project.
+3. In a folder-only VS Code session, `workspaceFilePath` can be empty. Proceed when the requested operation has the context it needs. For a Toolset workspace build, use the authoritative workspace folders and let the operation validate its inputs.
+4. Do not scan for `app.json` or a `.code-workspace` file when the workspace tool has supplied the context needed for the operation.
 
 After workspace context is discovered:
 
-1. Read only the `.code-workspace` file identified by `workspaceFilePath`.
-2. Parse it as JSON/JSONC and inspect `settings`.
-3. Use `al.assemblyProbingPaths` from the workspace settings as the authoritative source for required DotNet assembly probing paths when the workspace tool does not already return them.
-4. Resolve relative assembly probing paths relative to the directory containing the `.code-workspace` file unless the path is already absolute.
-5. Pass the resolved paths to AL CLI compile/package commands with `--assemblyprobingpaths` or `/assemblyprobingpaths` as appropriate.
-6. If the app contains DotNet usage and no assembly probing paths are found in the workspace tool result or `.code-workspace` settings, stop and report that DotNet assembly probing path context is missing.
+1. Use effective AL settings returned by the workspace tool. Read the identified `.code-workspace` file as JSONC only when it exists and is needed to establish required settings.
+2. For standalone compilation, establish the app's effective package cache and any required `al.assemblyProbingPaths`. Resolve relative paths using the base directory for the setting that defines them. For paths defined in a saved workspace file, use that file's directory.
+3. Pass verified assembly probing paths to AL CLI compile/package commands with `--assemblyprobingpaths` or `/assemblyprobingpaths` as appropriate.
 
 If `bc_dev_toolset_get_workspace` is not available:
 
@@ -44,7 +41,8 @@ Do not assume `al compile` or an AL MCP build tool automatically reads VS Code w
 
 ## When to stop
 
-- Stop immediately and report if workspace context is incomplete or invalid (for example: missing or empty `appJsonPath`, `activeAlProjectPath`, or `workspaceFilePath`).
+- For a project-specific operation, stop if the intended app cannot be identified from `activeAlProjectPath`, `appJsonPath`, or other authoritative project context.
+- For standalone compilation, stop if the effective package cache or required .NET assembly probing paths cannot be established.
 - Do not attempt bridge or CLI executions when a required workspace value is missing or clearly invalid; instead request the missing information or ask the user to confirm which project root to use.
 - If the user explicitly requests a pure-CLI run despite bridge availability, treat that as an explicit override (see CLI fallback).
 
@@ -82,13 +80,13 @@ Use direct CLI fallback only when the matching Toolset build operation is unavai
 For a single app:
 
 ```powershell
-al compile /project:"<app-folder>" /packagecachepath:"<app-folder>\.alpackages" /assemblyprobingpaths:"<paths-from-workspace-settings>"
+al compile /project:"<app-folder>" /packagecachepath:"<package-cache-path>" /assemblyprobingpaths:"<paths-from-workspace-settings>"
 ```
 
 For a workspace:
 
 ```powershell
-al workspace compile "<workspace-file>" --packagecachepath "<app-folder>\.alpackages" --assemblyprobingpaths "<paths-from-workspace-settings>" --generatereportlayout
+al workspace compile "<workspace-file>" --packagecachepath "<package-cache-path>" --assemblyprobingpaths "<paths-from-workspace-settings>" --generatereportlayout
 ```
 
 If the CLI command is not found, fails to start, or returns package-cache or assembly-probing errors, report the exact CLI failure and stop.

@@ -1,11 +1,13 @@
 const fs = require('fs');
-const path = require('path');
+const { authorizeRoot, resolveWithinRoot } = require('./path-security');
 
-const instructionsPath = path.join(__dirname, 'assets', 'prompts', 'bc-dev-toolset-instructions.md');
+const extensionRoot = authorizeRoot(__dirname, 'Installed extension directory');
+const instructionsPath = resolveWithinRoot(extensionRoot, 'assets', 'prompts', 'bc-dev-toolset-instructions.md');
 
 function readAgentInstructions() {
   try {
-    return fs.readFileSync(instructionsPath, 'utf8').trim();
+    // The path uses fixed segments contained by the authorized extension installation.
+    return fs.readFileSync(instructionsPath, 'utf8').trim(); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
   } catch (error) {
     const reason = error.code === 'ENOENT'
       ? 'the packaged instructions file is missing'

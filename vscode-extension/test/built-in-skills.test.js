@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 const { readAgentInstructions } = require('../agent-instructions');
 const { BcQualityFiles } = require('../bcquality-files');
 const { syncBuiltInSkills } = require('../built-in-skills');
@@ -16,7 +17,10 @@ const skillNames = ['al-agent-workflow', 'bc-page-scripting'];
 const extensionPath = authorizeRoot(path.join(__dirname, '..'));
 
 async function fixture(t) {
-  const parent = authorizeRoot(await fs.realpath(os.tmpdir()));
+  const systemTemporaryRoot = authorizeRoot(os.tmpdir(), 'System test temporary directory');
+  // Canonicalize the OS temporary root before authorizing test-owned descendants.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- resolved from the OS temporary root above.
+  const parent = authorizeRoot(await fs.realpath(systemTemporaryRoot)); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
   const prefix = resolveWithinRoot(parent, 'built-in-skills-test-');
   // The temporary prefix stays within the authorized test directory.
   const temporary = assertWithinRoot(parent, await fs.mkdtemp(prefix)); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
@@ -213,10 +217,34 @@ test('VS Code contributes both canonical packaged skill paths and keeps their di
   assert.deepEqual(contributions.sort(), skillNames.map(name => `./assets/skills/${name}/SKILL.md`));
   for (const name of skillNames) {
     const skillFile = resolveWithinRoot(extensionPath, 'assets', 'skills', name, 'SKILL.md');
-    assert.match(await files.readFile(skillFile, 'utf8'), new RegExp(`^---\\r?\\nname: ${name}\\r?\\ndescription: \\S`));
+    const frontmatter = (await files.readFile(skillFile, 'utf8')).match(/^---\r?\nname: (\S+)\r?\ndescription: \S/);
+    assert.equal(frontmatter?.[1], name);
   }
   const metadata = resolveWithinRoot(extensionPath, 'assets', 'skills', 'al-agent-workflow', 'agents', 'openai.yaml');
   assert.match(await files.readFile(metadata, 'utf8'), /\$al-agent-workflow/);
+});
+
+test('AL workflow supports folder-only context and carries the effective package cache into CLI fallback', async () => {
+  const files = new BcQualityFiles(extensionPath);
+  const workflow = await files.readFile(resolveWithinRoot(extensionPath, 'assets', 'skills', 'al-agent-workflow', 'SKILL.md'), 'utf8');
+  const [, workspace] = workflow.split('## Workspace context discovery');
+  const context = workspace.split('## When to stop')[0];
+  assert.match(context, /folder-only VS Code session, `workspaceFilePath` can be empty/i);
+  assert.match(context, /proceed when the requested operation has the context it needs/i);
+  assert.match(context, /Toolset workspace build[^\r\n]*authoritative workspace folders/i);
+  assert.match(context, /effective[^\r\n]*al\.assemblyProbingPaths/i);
+
+  const stop = workflow.split('## When to stop')[1].split('## Execute and verify')[0];
+  const appGuard = stop.split('\n').find(line => /project-specific operation[^\r\n]*stop/i.test(line));
+  assert.match(appGuard, /`appJsonPath`/);
+  assert.match(appGuard, /`activeAlProjectPath`/);
+  assert.doesNotMatch(stop, /stop[^\r\n]*`workspaceFilePath`/i);
+  assert.match(stop, /stop[^\r\n]*effective package cache[^\r\n]*assembly probing paths/i);
+
+  const cli = workflow.split('## CLI fallback')[1].split('## Reporting')[0];
+  assert.match(cli, /\/packagecachepath:"<package-cache-path>"/);
+  assert.match(cli, /--packagecachepath "<package-cache-path>"/);
+  assert.doesNotMatch(cli, /(?:\/packagecachepath:|--packagecachepath )"[^"\r\n]*\.alpackages/);
 });
 
 test('Copilot and MCP clients share routing for focused AL operations and workspace validation', async () => {
@@ -237,14 +265,21 @@ test('Copilot and MCP clients share routing for focused AL operations and worksp
 });
 
 test('reports recovery without leaking the underlying filesystem error when packaged policy is missing', async t => {
-  const { files, extensionRoot } = await fixture(t);
+  const { extensionRoot } = await fixture(t);
   const sources = new BcQualityFiles(extensionPath);
   const source = await sources.readFile(resolveWithinRoot(extensionPath, 'agent-instructions.js'), 'utf8');
-  const isolatedModule = resolveWithinRoot(extensionRoot, 'agent-instructions.js');
-  await files.writeFile(isolatedModule, source);
-  const isolatedInstructions = require(isolatedModule);
+  const isolatedModule = { exports: {} };
+  vm.runInNewContext(source, {
+    module: isolatedModule,
+    __dirname: extensionRoot,
+    require(name) {
+      if (name === 'fs') return require('node:fs');
+      if (name === './path-security') return { authorizeRoot, resolveWithinRoot };
+      assert.fail(`unexpected instructions module dependency: ${name}`);
+    }
+  });
 
-  assert.throws(isolatedInstructions.readAgentInstructions, error => {
+  assert.throws(isolatedModule.exports.readAgentInstructions, error => {
     assert.match(error.message, /packaged instructions file is missing/i);
     assert.match(error.message, /reinstall the extension.*reload VS Code and restart the agent/i);
     assert.doesNotMatch(error.message, /ENOENT|bc-dev-toolset-instructions\.md/);
