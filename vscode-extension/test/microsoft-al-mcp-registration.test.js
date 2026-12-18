@@ -242,6 +242,25 @@ test('Configure and Disable Codex MCP detect the installed optional server and l
   fixture.verifyCopilotUnchanged();
 });
 
+test('Configure and Disable reuse the managed workspace bridge and preserve a custom MCP server', async t => {
+  const fixture = configureFixture(t);
+  const custom = '[mcp_servers.custom-server]\ncommand = "custom-command"\nargs = ["custom-argument"]\n';
+  fixture.seedConfig(custom);
+  const commands = await fixture.start();
+  assert.equal(await commands.get('bcDevToolset.configureCodexMcp')(), true);
+  const configured = fixture.config();
+  assert.match(configured, /^\[mcp_servers\.bc-dev-toolset\]$/m);
+  assert.match(configured, /BCDEVTOOLSET_MCP_BRIDGE_STATE_DIR/);
+  assert.ok(configured.includes(custom));
+
+  assert.equal(await commands.get('bcDevToolset.configureCodexMcp')(), true);
+  assert.equal(fixture.config(), configured);
+  assert.equal(await commands.get('bcDevToolset.disableCodexMcp')(), true);
+  assert.equal(fixture.config().trim(), custom.trim());
+  await fixture.start();
+  assert.equal(fixture.config().trim(), custom.trim());
+});
+
 test('Configure Codex MCP enables Microsoft AL, startup updates it, and disabling prevents recreation', async t => {
   const fixture = configureFixture(t);
   fixture.host.launcherPath = fixture.launcher('18.1.2842859');

@@ -39,6 +39,38 @@ function loadExtensionFunction(name, dependencies) {
   return vm.runInNewContext(`(${definition})`, dependencies);
 }
 
+test('the extension rejects unauthenticated, mismatched and disabled AL debugger requests before dispatch', async () => {
+  const name = 'bc_dev_toolset_al_debug_start';
+  const calls = [];
+  const replies = [];
+  const result = { isError: false, structuredContent: { status: 'started' } };
+  let enabled = false;
+  const handle = loadExtensionFunction('handleMcpBridgeRequest', {
+    mcpBridgeToken: 'test-token',
+    readRequestBody: async request => request.body,
+    validateMcpBridgeBinding: body => body.binding === 'valid-binding' ? '' : 'MCP bridge identity mismatch.',
+    alDebugTools: [{ name }],
+    alDebugError: (category, message) => ({ isError: true, structuredContent: { error: { category, message } } }),
+    getEffectiveMcpToolSettings: () => ({ [name]: enabled }),
+    alDebugRuntime: { async call(tool, args) { calls.push([tool, args]); return result; } },
+    writeMcpBridgeResponse: (_response, status, payload) => replies.push({ status, payload })
+  });
+  const request = (authorization, binding) => handle({
+    method: 'POST', url: '/al-debug-call', headers: { authorization }, body: { name, binding, arguments: {} }
+  }, {});
+  await request('Bearer wrong-token', 'valid-binding');
+  await request('Bearer test-token', 'wrong-binding');
+  await request('Bearer test-token', 'valid-binding');
+  assert.deepEqual(replies.map(reply => reply.status), [401, 409, 403]);
+  assert.equal(replies[2].payload.isError, true);
+  assert.match(replies[2].payload.structuredContent.error.message, /Enable it in Configure MCP Tools/i);
+  assert.deepEqual(calls, []);
+  enabled = true;
+  await request('Bearer test-token', 'valid-binding');
+  assert.deepEqual(replies.at(-1), { status: 200, payload: result });
+  assert.deepEqual(calls, [[name, {}]]);
+});
+
 function mockManualTestCommand({ decision, select }) {
   const calls = { prompts: [], picker: 0, launches: [] };
   const execute = loadExtensionFunction('executeOperation', {

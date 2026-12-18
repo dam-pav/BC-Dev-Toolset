@@ -155,6 +155,17 @@ The standalone server starts without a project. In a new Codex session, use `al_
 
 The Codex MCP server uses the VS Code terminal bridge belonging to the current workspace for PowerShell-backed operations. Multiple VS Code windows are supported concurrently: each extension host publishes an isolated, authenticated instance, and a Codex MCP process binds once to the live instance that owns its startup working directory. Keep the BC Dev Toolset extension active in each workspace where Codex should run operations in that window's visible terminal. A request whose workspace or bridge identity does not match is rejected instead of being routed to another window.
 
+#### AL debugging from Codex
+
+Run **Configure Codex MCP Integration**, open the AL workspace in VS Code, and start a new Codex session in that workspace. The Toolset's existing `bc-dev-toolset` connection also carries debugger requests to the matching VS Code window.
+
+1. Open the AL project for the already published app in VS Code.
+2. Ask Codex to add or remove a breakpoint on a line in a workspace `.al` file. Codex calls `bc_dev_toolset_al_debug_set_breakpoint`.
+3. Ask Codex to start debugging without publishing. `bc_dev_toolset_al_debug_start` invokes the AL Language extension's **Debug without publishing** command. If the AL extension opens a prompt, select the intended configuration or complete sign-in in VS Code.
+4. Reproduce the scenario in Business Central. When the debugger stops, ask Codex to inspect the call stack and a frame's variables. `bc_dev_toolset_al_debug_stack_trace` and `bc_dev_toolset_al_debug_variables` use the current pause. Retrieve a new stack trace after execution resumes and stops again.
+
+The variable tool returns runtime values to the connected Codex session. Use it with a debug target whose data you can share with that session.
+
 ### Optional AL Dependency MCP Server
 
 Stefan Maron created the AL Dependency MCP Server (`al-symbols-mcp`). [Original GitHub repository](https://github.com/StefanMaron/AL-Dependency-MCP-Server)

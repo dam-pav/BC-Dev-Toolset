@@ -12,6 +12,7 @@ const { afterEach, test } = require('node:test');
 
 const { __test: mcpServer } = require('../mcp-server');
 const { authorizeRoot, resolveWithinRoot } = require('../path-security');
+const { resolveToolSettings } = require('../mcp-tool-settings');
 
 afterEach(() => {
   mcpServer.resetState();
@@ -160,10 +161,15 @@ test('AL test tool exposes the codeunit list input', () => {
   assert.equal(pageScriptTool.inputSchema.properties.codeunitIds, undefined);
 });
 
-async function createOperationBridgeFixture(t, handleRequest) {
+async function createOperationBridgeFixture(t, handleRequest, { settingsFromBridge = false } = {}) {
   const identity = { protocolVersion: 2, instanceId: randomUUID(), extensionHostPid: process.pid, workspace: { workspacePath: process.cwd() } };
   const token = randomUUID();
   const requests = [];
+  const toolOverrides = {
+    bc_dev_toolset_invoke_tests: true,
+    bc_dev_toolset_invoke_page_script_tests: true,
+    bc_dev_toolset_build_all_apps: true
+  };
   const bridge = http.createServer(async (request, response) => {
     let input = '';
     for await (const chunk of request) input += chunk;
@@ -174,18 +180,18 @@ async function createOperationBridgeFixture(t, handleRequest) {
     }
     response.setHeader('content-type', 'application/json');
     requests.push({ route: request.url, body });
+    if (settingsFromBridge && request.url === '/tool-settings') {
+      response.end(JSON.stringify({ toolSettings: resolveToolSettings(toolOverrides) }));
+      return;
+    }
     handleRequest(request, response, identity);
   });
   await new Promise(resolve => bridge.listen(0, '127.0.0.1', resolve));
   t.after(() => { bridge.close(); bridge.closeAllConnections(); });
   const child = spawn(process.execPath, [path.join(__dirname, '../mcp-server.js')], { windowsHide: true, env: {
     ...process.env,
-    BCDEVTOOLSET_MCP_TOOL_SETTINGS: JSON.stringify({
-      bc_dev_toolset_invoke_tests: true,
-      bc_dev_toolset_invoke_page_script_tests: true,
-      bc_dev_toolset_build_all_apps: true
-    }),
-    BCDEVTOOLSET_MCP_TOOL_SETTINGS_SOURCE: '',
+    BCDEVTOOLSET_MCP_TOOL_SETTINGS: JSON.stringify(toolOverrides),
+    BCDEVTOOLSET_MCP_TOOL_SETTINGS_SOURCE: settingsFromBridge ? 'bridge' : '',
     BCDEVTOOLSET_MCP_BRIDGE_URL: `http://127.0.0.1:${bridge.address().port}`,
     BCDEVTOOLSET_MCP_BRIDGE_TOKEN: token,
     BCDEVTOOLSET_MCP_BRIDGE_INSTANCE_ID: identity.instanceId,
@@ -197,15 +203,78 @@ async function createOperationBridgeFixture(t, handleRequest) {
   const lines = readline.createInterface({ input: child.stdout });
   t.after(() => { lines.close(); child.kill(); });
   let id = 0;
-  async function invoke(args, name = 'bc_dev_toolset_invoke_tests') {
+  async function request(method, params) {
     const response = new Promise(resolve => lines.once('line', line => resolve(JSON.parse(line))));
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: {
-      name, arguments: args
-    } }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
     return (await response).result;
   }
-  return { invoke, requests };
+  function invoke(args, name = 'bc_dev_toolset_invoke_tests') {
+    return request('tools/call', { name, arguments: args });
+  }
+  return { invoke, requests, request };
 }
+
+test('MCP advertises AL debugger tools and calls the bound extension host', { timeout: 10000 }, async t => {
+  const breakpoint = 'bc_dev_toolset_al_debug_set_breakpoint';
+  const start = 'bc_dev_toolset_al_debug_start';
+  const stack = 'bc_dev_toolset_al_debug_stack_trace';
+  const variables = 'bc_dev_toolset_al_debug_variables';
+  const diagnostic = {
+    error: { category: 'not_paused', message: 'Stop at an AL breakpoint and retry.', outcome: 'not_applied' }
+  };
+  const requested = { status: 'started' };
+  const { invoke, requests, request } = await createOperationBridgeFixture(t, (req, res, identity) => {
+    if (req.url === '/handshake') {
+      res.end(JSON.stringify(identity));
+      return;
+    }
+    const failed = requests.at(-1).body.name === stack;
+    const value = failed ? diagnostic : requested;
+    res.end(JSON.stringify({
+      structuredContent: value,
+      content: [{ type: 'text', text: JSON.stringify(value) }],
+      isError: failed
+    }));
+  }, { settingsFromBridge: true });
+  const { tools } = await request('tools/list');
+  for (const name of [breakpoint, start, stack, variables, 'bc_dev_toolset_build_all_apps']) {
+    assert.ok(tools.some(tool => tool.name === name), `Missing ${name}`);
+  }
+  assert.deepEqual(new Set(tools.find(tool => tool.name === breakpoint).inputSchema.required),
+    new Set(['filePath', 'lineNumber', 'action']));
+  const result = await invoke({}, start);
+  assert.equal(Boolean(result.isError), false);
+  assert.deepEqual(result.structuredContent, requested);
+  const failed = await invoke({}, stack);
+  assert.equal(failed.isError, true);
+  assert.deepEqual(failed.structuredContent, diagnostic);
+  assert.deepEqual(requests.map(({ route, body }) => [route, body.name, body.arguments]), [
+    ['/handshake', undefined, undefined],
+    ['/tool-settings', undefined, undefined],
+    ['/al-debug-call', start, {}],
+    ['/al-debug-call', stack, {}]
+  ]);
+});
+
+test('MCP reports an uncertain debugger start after an unexpected bridge response and sends it only once', { timeout: 10000 }, async t => {
+  const { invoke, requests } = await createOperationBridgeFixture(t, (req, res, identity) => {
+    if (req.url === '/handshake') res.end(JSON.stringify(identity));
+    else res.writeHead(500).end(JSON.stringify({ error: 'PRIVATE_DEBUG_BRIDGE_PAYLOAD' }));
+  });
+  const result = await invoke({}, 'bc_dev_toolset_al_debug_start');
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.error.outcome, 'unknown');
+  assert.match(result.content[0].text, /verify whether the request took effect before retrying/i);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_DEBUG_BRIDGE_PAYLOAD/);
+  assert.deepEqual(requests.map(request => request.route), ['/handshake', '/al-debug-call']);
+});
+
+test('MCP preserves AL debugger failure status when its workspace host is unavailable', async () => {
+  const result = await mcpServer.callTool({ name: 'bc_dev_toolset_al_debug_start', arguments: {} });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /reload|reopen/i);
+  assert.match(result.content[0].text, /VS Code|extension host/i);
+});
 
 test('MCP returns a page script settings failure with the reviewed recovery guidance', { timeout: 10000 }, async t => {
   const diagnostic = 'AL-Go project Sales pageScriptingTests matched no files. Correct the path in Sales/.AL-Go/settings.json before rerunning. No tests were started.';

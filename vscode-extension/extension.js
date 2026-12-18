@@ -27,6 +27,8 @@ const { registerBcQualityIntegration } = require('./bcquality-vscode');
 const { registerCuratedSkillsIntegration } = require('./curated-skills-vscode');
 const { syncBuiltInSkills } = require('./built-in-skills');
 const { readAgentInstructions } = require('./agent-instructions');
+const { alDebugError, alDebugTools } = require('./al-debug-tools');
+const { createAlDebugRuntime } = require('./al-debug-runtime');
 const { redactContainerHelperCommandLines } = require('./operation-output');
 const {
   MissingTestWorkspaceFolderError,
@@ -52,12 +54,13 @@ let mcpBridgeWorkspace;
 let mcpAlTestStartPending = false;
 let bcDataRuntime;
 let bcDataCredentialProvider;
+let alDebugRuntime;
 const mcpPromptSessions = new Map();
 const mcpPromptSessionMaxAgeMs = 60 * 60 * 1000;
 const mcpPromptSessionMaxCount = 50;
 const mcpPromptSessionCleanupIntervalMs = 5 * 60 * 1000;
 // Increment when MCP tools or schemas change so VS Code refreshes its cached server definition.
-const mcpServerDefinitionRevision = 50;
+const mcpServerDefinitionRevision = 51;
 // Increment when bundled runtime content changes without an extension version bump.
 const runtimeToolsetRevision = 82;
 
@@ -143,6 +146,11 @@ async function activate(context) {
     log: writeOutput,
     isDevelopment: isExtensionDevelopmentMode
   });
+
+  if (vscode.debug) {
+    alDebugRuntime = createAlDebugRuntime(vscode);
+    context.subscriptions.push(alDebugRuntime);
+  }
 
   context.subscriptions.push(
     vscode.window.onDidCloseTerminal((terminal) => {
@@ -310,6 +318,21 @@ async function handleMcpBridgeRequest(request, response) {
 
     if (request.url === '/workspace-context') {
       writeMcpBridgeResponse(response, 200, getMcpWorkspaceContext());
+      return;
+    }
+
+    if (request.url === '/al-debug-call') {
+      if (!alDebugTools.some(tool => tool.name === body.name) || getEffectiveMcpToolSettings()[body.name] !== true) {
+        writeMcpBridgeResponse(response, 403, alDebugError('disabled',
+          'This AL debugger tool is disabled. Enable it in Configure MCP Tools and restart Codex.'));
+        return;
+      }
+      if (!alDebugRuntime) {
+        writeMcpBridgeResponse(response, 503, alDebugError('bridge_unavailable',
+          'AL debugger support is unavailable in this VS Code host. Reload the workspace and restart Codex.'));
+        return;
+      }
+      writeMcpBridgeResponse(response, 200, await alDebugRuntime.call(body.name, body.arguments));
       return;
     }
 
