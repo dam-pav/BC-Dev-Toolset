@@ -6,7 +6,7 @@ const instructionsPath = resolveWithinRoot(extensionRoot, 'assets', 'prompts', '
 
 function readAgentInstructions() {
   try {
-    // The path uses fixed segments contained by the authorized extension installation.
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed path segments are contained by the authorized extension installation.
     return fs.readFileSync(instructionsPath, 'utf8').trim(); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
   } catch (error) {
     const reason = error.code === 'ENOENT'
