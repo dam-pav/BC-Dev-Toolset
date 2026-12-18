@@ -29,6 +29,13 @@ const bridgeBinding = resolveBridgeBinding();
 const bridgeUrl = bridgeBinding.url || '';
 const bridgeToken = bridgeBinding.token || '';
 const outputLimit = 60000;
+const bridgeRequestTimeouts = new Map([
+  ['/handshake', 5000],
+  ['/tool-settings', 5000],
+  ['/al-debug-call', 30000],
+  ['/data-call', 70000],
+  ['/test-codeunit-catalog', 30000]
+]);
 
 let inputBuffer = Buffer.alloc(0);
 let waitingForMessageLogged = false;
@@ -1626,7 +1633,7 @@ function postBridgeJsonRaw(route, body) {
       });
     });
 
-    const requestTimeout = { '/handshake': 5000, '/tool-settings': 5000, '/al-debug-call': 30000, '/data-call': 70000, '/test-codeunit-catalog': 30000 }[route];
+    const requestTimeout = bridgeRequestTimeouts.get(route);
     if (requestTimeout) {
       request.setTimeout(requestTimeout, () => request.destroy(Object.assign(
         new Error('BC Dev Toolset workspace bridge timed out. Reload the extension host and restart the MCP client.'),

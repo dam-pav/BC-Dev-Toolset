@@ -114,8 +114,10 @@ function createAlDebugRuntime(vscode) {
     let realPath;
     let document;
     try {
-      // Both paths are authorized above. Check the resolved target before opening the document.
+      // The VS Code workspace authorizes the root. The source passed lexical containment above.
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- resolve an open workspace root
       realRoot = await fs.realpath(root); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- check canonical containment below before editor access
       realPath = await fs.realpath(normalizedPath); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
     } catch (error) {
       const status = ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR'].includes(error.code) ? ` (${error.code})` : '';

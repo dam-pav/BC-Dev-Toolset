@@ -7,24 +7,34 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { createAlDebugRuntime } = require('../al-debug-runtime');
+const { assertWithinRoot, authorizeRoot, resolveWithinRoot } = require('../path-security');
 
 const prefix = 'bc_dev_toolset_al_debug_';
 
 function createFixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-toolset-al-debug-'));
-  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
-  const workspace = path.join(root, 'workspace');
-  const outside = path.join(root, 'workspace-other');
-  fs.mkdirSync(workspace);
-  fs.mkdirSync(outside);
-  const source = path.join(workspace, 'App.al');
-  const foreignSource = path.join(outside, 'App.al');
-  const linkSource = path.join(workspace, 'linked', 'App.al');
-  const aliasSource = path.join(workspace, 'alias', 'App.al');
-  fs.writeFileSync(source, 'codeunit 50100 App\n{\n}\n');
-  fs.writeFileSync(foreignSource, 'codeunit 50101 Foreign\n{\n}\n');
-  fs.symlinkSync(outside, path.dirname(linkSource), 'junction');
-  fs.symlinkSync(workspace, path.dirname(aliasSource), 'junction');
+  const tempRoot = authorizeRoot(os.tmpdir(), 'AL debugger test temporary directory');
+  const fixturePrefix = resolveWithinRoot(tempRoot, 'bc-toolset-al-debug-');
+  const ownedRoot = assertWithinRoot(tempRoot, fs.mkdtempSync(fixturePrefix));
+  t.after(() => fs.rmSync(ownedRoot, { force: true, recursive: true }));
+  // Resolve the owned fixture only. Windows can supply a short temp path while VS Code uses the canonical path.
+  const root = authorizeRoot(fs.realpathSync.native(ownedRoot), 'Canonical AL debugger test directory'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
+  const workspace = resolveWithinRoot(root, 'workspace');
+  const outside = resolveWithinRoot(root, 'workspace-other');
+  // Both directory paths are fixed children validated under the fresh fixture root.
+  fs.mkdirSync(workspace); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
+  fs.mkdirSync(outside); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
+  const source = resolveWithinRoot(workspace, 'App.al');
+  const foreignSource = resolveWithinRoot(outside, 'App.al');
+  const linkedDirectory = resolveWithinRoot(workspace, 'linked');
+  const aliasDirectory = resolveWithinRoot(workspace, 'alias');
+  const linkSource = resolveWithinRoot(linkedDirectory, 'App.al');
+  const aliasSource = resolveWithinRoot(aliasDirectory, 'App.al');
+  // Source writes are contained in the two validated fixture directories.
+  fs.writeFileSync(source, 'codeunit 50100 App\n{\n}\n'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
+  fs.writeFileSync(foreignSource, 'codeunit 50101 Foreign\n{\n}\n'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
+  // Links and their targets are fixed paths validated under the same fixture root.
+  fs.symlinkSync(outside, linkedDirectory, 'junction'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
+  fs.symlinkSync(workspace, aliasDirectory, 'junction'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
   const uri = fsPath => ({ fsPath, scheme: 'file', toString: () => 'file:' + fsPath });
   const folder = { uri: uri(workspace), name: 'workspace', index: 0 };
   const commands = [];
@@ -91,7 +101,7 @@ function createFixture(t) {
   }
   return {
     vscode, commands, requests, opened, breakpointChanges, breakpoints,
-    source, foreignSource, linkSource, aliasSource, debugSession,
+    workspace, source, foreignSource, linkSource, aliasSource, debugSession,
     call: (operation, args = {}) => runtime.call(prefix + operation, args),
     setCommandResult: value => { commandResult = value; },
     dispose() { runtime.dispose(); assert.equal(disposed, true); }
@@ -119,6 +129,38 @@ test('adding and removing a source breakpoint is idempotent and uses the selecte
   assert.deepEqual(fixture.breakpoints, []);
 });
 
+test('a breakpoint API exception reports an uncertain outcome without retrying', async t => {
+  for (const action of ['add', 'remove']) {
+    for (const changedBeforeThrow of [false, true]) {
+      await t.test(`${action} throws ${changedBeforeThrow ? 'after' : 'before'} changing the breakpoint`, async t => {
+        const fixture = createFixture(t);
+        const args = { filePath: fixture.source, lineNumber: 3, action };
+        if (action === 'remove') {
+          const seeded = await fixture.call('set_breakpoint', { ...args, action: 'add' });
+          assert.equal(seeded.structuredContent.changed, true);
+        }
+        const method = action === 'add' ? 'addBreakpoints' : 'removeBreakpoints';
+        const { addBreakpoints, removeBreakpoints } = fixture.vscode.debug;
+        const original = action === 'add' ? addBreakpoints : removeBreakpoints;
+        const failingApi = t.mock.method(fixture.vscode.debug, method, items => {
+          if (changedBeforeThrow) original(items);
+          throw new Error('PRIVATE_BREAKPOINT_API_PAYLOAD');
+        });
+
+        const result = await fixture.call('set_breakpoint', args);
+        assertFailed(result, /Inspect the Breakpoints view before retrying/i);
+        assert.equal(result.structuredContent.error.category, 'breakpoint_failed');
+        assert.equal(result.structuredContent.error.outcome, 'unknown');
+        assert.deepEqual(Object.keys(result.structuredContent), ['error']);
+        assert.doesNotMatch(JSON.stringify(result), /PRIVATE_BREAKPOINT_API_PAYLOAD/);
+        assert.equal(failingApi.mock.callCount(), 1);
+        const expectedCount = action === 'add' ? Number(changedBeforeThrow) : Number(!changedBeforeThrow);
+        assert.equal(fixture.breakpoints.length, expectedCount);
+      });
+    }
+  }
+});
+
 test('breakpoints reject a sibling path, symlink escape, and nonpositive line before opening a document', async t => {
   const fixture = createFixture(t);
   const args = { filePath: fixture.foreignSource, lineNumber: 1, action: 'add' };
@@ -131,10 +173,10 @@ test('breakpoints reject a sibling path, symlink escape, and nonpositive line be
 
 test('an AL symlink to a different file type in the workspace is rejected before editor access', async t => {
   const fixture = createFixture(t);
-  const workspace = path.dirname(fixture.source);
-  const target = path.join(workspace, 'notes.txt');
-  const link = path.join(workspace, 'Notes.al');
-  fs.writeFileSync(target, 'This file is not AL source.\n');
+  const target = resolveWithinRoot(fixture.workspace, 'notes.txt');
+  const link = resolveWithinRoot(fixture.workspace, 'Notes.al');
+  // This fixed test file is validated within the fresh fixture workspace.
+  fs.writeFileSync(target, 'This file is not AL source.\n'); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
   const realpath = fsPromises.realpath;
   // Model the file symlink resolution on Windows hosts without file symlink privileges.
   t.mock.method(fsPromises, 'realpath', candidate => realpath(candidate === link ? target : candidate));
