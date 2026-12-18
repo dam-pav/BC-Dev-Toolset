@@ -22,13 +22,22 @@ function request(settings, method, params) {
 }
 
 const downloadSymbolsTool = 'bc_dev_toolset_download_workspace_symbols';
+const defaultTools = [
+  'bc_dev_toolset_al_debug_set_breakpoint',
+  'bc_dev_toolset_al_debug_stack_trace',
+  'bc_dev_toolset_al_debug_start',
+  'bc_dev_toolset_al_debug_variables',
+  'bc_dev_toolset_answer_operation_prompt',
+  downloadSymbolsTool,
+  'bc_dev_toolset_ensure_containers',
+  'bc_dev_toolset_get_operation_status',
+  'bc_dev_toolset_get_workspace',
+  'bc_dev_toolset_invoke_tests'
+];
 
-test('every tool has one switch and only the six startup tools default on', () => {
+test('every tool has one switch and only the approved startup and debugger tools default on', () => {
   assert.deepEqual(Object.keys(toolDefaults).sort(), server.getAllTools().map(tool => tool.name).sort());
-  assert.deepEqual(Object.keys(toolDefaults).filter(name => toolDefaults[name]).sort(), [
-    'bc_dev_toolset_answer_operation_prompt', downloadSymbolsTool, 'bc_dev_toolset_ensure_containers', 'bc_dev_toolset_get_operation_status',
-    'bc_dev_toolset_get_workspace', 'bc_dev_toolset_invoke_tests'
-  ]);
+  assert.deepEqual(Object.keys(toolDefaults).filter(name => toolDefaults[name]).sort(), defaultTools);
   const groups = require('../package.json').contributes.configuration;
   const properties = groups[0].properties.bcDevToolset.properties.mcpTools.properties;
   assert.deepEqual(Object.keys(properties).sort(), Object.keys(toolDefaults).sort());
@@ -36,10 +45,7 @@ test('every tool has one switch and only the six startup tools default on', () =
 });
 
 test('protocol discovery uses defaults, explicit off, and individual opt-in including aliases', () => {
-  assert.deepEqual(request({}, 'tools/list').tools.map(tool => tool.name).sort(), [
-    'bc_dev_toolset_answer_operation_prompt', downloadSymbolsTool, 'bc_dev_toolset_ensure_containers', 'bc_dev_toolset_get_operation_status',
-    'bc_dev_toolset_get_workspace', 'bc_dev_toolset_invoke_tests'
-  ]);
+  assert.deepEqual(request({}, 'tools/list').tools.map(tool => tool.name).sort(), defaultTools);
   const settings = Object.fromEntries(Object.keys(toolDefaults).map(name => [name, false]));
   assert.deepEqual(request(settings, 'tools/list').tools, []);
   settings.show_active_container_licenses = true;

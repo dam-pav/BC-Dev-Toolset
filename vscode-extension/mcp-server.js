@@ -11,6 +11,7 @@ const bridgeIdentity = require('./mcp-bridge-identity');
 const { authorizeExplicitPath, authorizeRoot, resolveWithinRoot } = require('./path-security');
 const { parseSettingsJsonc } = require('./settings-migration');
 const { dataTools, validateDataArguments } = require('./bc-data-tools');
+const { alDebugTools, alDebugError, toolNames: alDebugToolNames } = require('./al-debug-tools');
 const { getMissingTestWorkspaceFolderMessage, missingTestWorkspaceFolderCode, normalizeTestCodeunitIds } = require('./test-codeunit-selection');
 const { readAgentInstructions } = require('./agent-instructions');
 
@@ -476,7 +477,7 @@ function readHelpContent() {
 }
 
 function getAllTools() {
-  return [...getTools(), ...getLegacyTools(), ...dataTools];
+  return [...getTools(), ...getLegacyTools(), ...dataTools, ...alDebugTools];
 }
 
 function getToolsForList() {
@@ -517,6 +518,9 @@ async function callTool(params) {
     return textResult(`Operation tool is disabled: bc_dev_toolset_${toSnakeCase(targetOperation)}. Enable its user or workspace setting and restart the MCP server/client.`, true);
   }
   const toolArguments = params.arguments || {};
+  if (alDebugTools.some(tool => tool.name === params.name)) {
+    return callAlDebugTool(params.name, toolArguments);
+  }
   if (dataTools.some(tool => tool.name === params.name)) {
     if (!validateDataArguments(params.name, toolArguments)) return dataToolError('invalid_input', 'Arguments do not match this BC Data tool schema.');
     if (!shouldUseTerminalBridge()) return dataToolError('bridge_unavailable', 'Reload the matching BC Dev Toolset extension host and restart the MCP client.');
@@ -556,6 +560,35 @@ async function callTool(params) {
     default:
       return textResult(`Unknown tool: ${params.name}`, true);
   }
+}
+
+async function callAlDebugTool(name, toolArguments) {
+  const recovery = 'Open or reload the matching BC Dev Toolset VS Code workspace, then restart Codex.';
+  if (!shouldUseTerminalBridge()) return alDebugError('bridge_unavailable', `The AL debugger requires the VS Code workspace bridge. ${recovery}`);
+  let status = '';
+  try {
+    const response = await postBridgeJson('/al-debug-call', { name, arguments: toolArguments });
+    if ([200, 403, 503].includes(response.statusCode) && Array.isArray(response.body?.content) &&
+        typeof response.body.isError === 'boolean') return response.body;
+    if ([401, 404, 409].includes(response.statusCode)) {
+      return alDebugError('bridge_unavailable', `The VS Code workspace bridge rejected the AL debugger request (HTTP ${response.statusCode}). ${recovery}`);
+    }
+    if (response.statusCode >= 100 && response.statusCode <= 599) status = ` (HTTP ${response.statusCode})`;
+  } catch (error) {
+    if (['ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE'].includes(error.code)) {
+      status = ` (${error.code})`;
+    }
+    if (error instanceof BridgeHandshakeError && error.statusCode >= 100 && error.statusCode <= 599) {
+      status = ` (HTTP ${error.statusCode})`;
+    }
+    if (error instanceof BridgeHandshakeError || error.bridgeRoute === '/handshake') {
+      return alDebugError('bridge_unavailable', `The AL debugger could not connect to the bound VS Code workspace${status}. ${recovery}`);
+    }
+  }
+  const changesState = [alDebugToolNames.start, alDebugToolNames.breakpoint].includes(name);
+  const inspect = changesState ? ' Check Run and Debug in VS Code to verify whether the request took effect before retrying.' : '';
+  return alDebugError('bridge_unavailable', `The AL debugger did not receive a result from the VS Code workspace bridge${status}.${inspect} ${recovery}`,
+    changesState ? 'unknown' : 'not_applied');
 }
 
 function dataToolError(category, message) {
@@ -1593,7 +1626,7 @@ function postBridgeJsonRaw(route, body) {
       });
     });
 
-    const requestTimeout = { '/handshake': 5000, '/tool-settings': 5000, '/data-call': 70000, '/test-codeunit-catalog': 30000 }[route];
+    const requestTimeout = { '/handshake': 5000, '/tool-settings': 5000, '/al-debug-call': 30000, '/data-call': 70000, '/test-codeunit-catalog': 30000 }[route];
     if (requestTimeout) {
       request.setTimeout(requestTimeout, () => request.destroy(Object.assign(
         new Error('BC Dev Toolset workspace bridge timed out. Reload the extension host and restart the MCP client.'),
