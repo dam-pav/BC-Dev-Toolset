@@ -12,6 +12,7 @@ const { authorizeExplicitPath, authorizeRoot, resolveWithinRoot } = require('./p
 const { parseSettingsJsonc } = require('./settings-migration');
 const { dataTools, validateDataArguments } = require('./bc-data-tools');
 const { getMissingTestWorkspaceFolderMessage, missingTestWorkspaceFolderCode, normalizeTestCodeunitIds } = require('./test-codeunit-selection');
+const { readAgentInstructions } = require('./agent-instructions');
 
 const defaultProtocolVersion = '2025-11-25';
 const toolsetPath = authorizeRoot(process.env.BCDEVTOOLSET_MCP_TOOLSET_PATH || path.resolve(__dirname, '..'), 'BC Dev Toolset MCP toolset path');
@@ -257,16 +258,12 @@ async function handleMessage(body) {
 
 function getServerInstructions() {
   return [
-    'Use this server for Business Central Developer\'s Toolset operations. Prefer direct tools named bc_dev_toolset_* for matching user requests; do not inspect Docker containers or call BcContainerHelper directly to duplicate a supported toolset operation.',
+    readAgentInstructions(),
     'Use bc_dev_toolset_show_help or read bcdevtoolset://help/readme when the user wants to explore, understand, configure, or troubleshoot BC Dev Toolset itself.',
-    'For ordinary AL compile, build, or validation requests, call bc_dev_toolset_build_all_apps when it is exposed. Do not invoke an AL compiler directly while that tool is available. It preserves workspace dependency order, package-cache isolation, and configured assembly probing paths for .NET components.',
-    'A failed, timed-out, or bridge-unavailable MCP operation must be reported; it is not permission to retry the same operation with direct compiler, Docker, BcContainerHelper, or PowerShell commands. Use a manual fallback only when no matching MCP tool is exposed or the user explicitly requests it.',
     'The AL test operation reports each completed stage through MCP progress notifications while it runs, then returns a compiled stage and test report. Treat its included failure diagnostics as definitive and do not rerun the build or tests merely to retrieve output.',
     'If bc_dev_toolset_al_runner_test reports an AL Runner tool failure rather than an AL compilation or test failure, report that distinction and suggest bc_dev_toolset_invoke_tests as the container-based fallback. Do not invoke the fallback automatically unless the user asks to proceed with it.',
     'Before answering questions about the active VS Code workspace, workspace file, workspace folders, AL project path, app.json location, .code-workspace settings, local .bcdevtoolset settings path, or AL settings such as assembly probing paths, call bc_dev_toolset_get_workspace or read bcdevtoolset://workspace/current. Do not infer the workspace by scanning parent folders unless this tool/resource is unavailable.',
-    'PowerShell-backed operations require the VS Code terminal bridge and run visibly in the BC Dev Toolset terminal. If the bridge is unavailable, report that the BC Dev Toolset VS Code extension must be active instead of falling back to manual PowerShell.',
     'Use bc_dev_toolset_show_active_licenses for requests about the current container license. Use bc_dev_toolset_new_docker_container for creating or recreating containers.',
-    'Operations with declared inputs use two phases: call the operation tool without execute:true to receive relevant questions, including conditional questions, without starting it, then call the same tool with execute:true and the named answers. If an unexpected conditional prompt still returns waiting_for_input and the dedicated answer tool is unavailable, call the same operation tool with promptAnswers; the existing session resumes and retains answers for later prompts. Use bc_dev_toolset_answer_operation_prompt when it is available. Sensitive prompts must be answered by the user in the terminal. Agent-disallowed non-sensitive prompts require an explicit user decision in chat, which may then be relayed through bc_dev_toolset_answer_operation_prompt; never decide them autonomously.'
   ].join('\n');
 }
 

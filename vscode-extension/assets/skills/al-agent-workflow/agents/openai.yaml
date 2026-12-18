@@ -1,0 +1,7 @@
+interface:
+  display_name: "AL Agent Workflow"
+  short_description: "Guide AL compile and publish workflows"
+  default_prompt: "Use $al-agent-workflow to compile or publish the current Business Central AL app."
+
+policy:
+  allow_implicit_invocation: true

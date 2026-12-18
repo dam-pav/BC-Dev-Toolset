@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { readAgentInstructions } = require('../agent-instructions');
 const { authorizeRoot, resolveWithinRoot } = require('../path-security');
 
 const extensionRoot = authorizeRoot(path.resolve(__dirname, '..'), 'Extension source root');
@@ -78,6 +79,12 @@ function configureFixture(t, { enabled = false } = {}) {
       process: { ...process, env: { CODEX_HOME: path.dirname(configFile), USERPROFILE: root } },
       require(name) {
         if (name === 'vscode') return vscode;
+        if (name === 'os') return { ...os, homedir: () => root };
+        if (name === './built-in-skills') return {
+          syncBuiltInSkills: options => host.syncBuiltInSkills
+            ? host.syncBuiltInSkills(options)
+            : localRequire(name).syncBuiltInSkills(options)
+        };
         if (name === 'fs') return { ...fs, writeFileSync(file, content, options) {
           fs.writeFileSync(file, content, options); // nosemgrep -- delegates the production write after its containment checks
           if (host.concurrentConfig !== undefined && file.startsWith(`${configFile}.`) && file.endsWith('.tmp')) {
@@ -134,6 +141,42 @@ function configureFixture(t, { enabled = false } = {}) {
     verifyCopilotUnchanged() { assert.equal(fs.readFileSync(copilotFile, 'utf8'), copilotContent); } // nosemgrep -- contained test fixture
   };
 }
+
+test('Configure and Disable serialize built-in skills and use the shared Codex policy', { timeout: 5000 }, async t => {
+  const fixture = configureFixture(t);
+  const commands = await fixture.start();
+  const calls = [];
+  let releaseRegistration;
+  const registration = new Promise(resolve => { releaseRegistration = resolve; });
+  let signalStarted;
+  const started = new Promise(resolve => { signalStarted = resolve; });
+  fixture.host.syncBuiltInSkills = async ({ enabled }) => {
+    calls.push(enabled);
+    if (enabled) {
+      signalStarted();
+      await registration;
+    }
+    return { changed: true, failures: [] };
+  };
+
+  const configuring = commands.get('bcDevToolset.configureCodexMcp')();
+  await started;
+  const disabling = commands.get('bcDevToolset.disableCodexMcp')();
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [true], 'Disable must wait for the active registration');
+    assert.match(fixture.config(), /^\[mcp_servers\.bc-dev-toolset\]$/m);
+    assert.ok(fixture.globalInstructions().replace(/\r\n/g, '\n').includes(readAgentInstructions().replace(/\r\n/g, '\n')));
+  } finally {
+    releaseRegistration();
+  }
+  assert.equal(await configuring, true);
+  assert.equal(await disabling, true);
+  assert.deepEqual(calls, [true, false]);
+  assert.doesNotMatch(fixture.config(), /^\[mcp_servers\.bc-dev-toolset\]$/m);
+  assert.doesNotMatch(fixture.globalInstructions() || '', /BEGIN bc-dev-toolset-codex-mcp/);
+  assert.equal(fixture.integrationEnabled(), false);
+});
 
 test('Configure and Disable Codex MCP detect the installed optional server and leave Copilot unchanged', async t => {
   const fixture = configureFixture(t);

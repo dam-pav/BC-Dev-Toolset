@@ -133,13 +133,21 @@ You do not need to know the MCP tool names for normal use. Ask the agent for the
 
 `bc_dev_toolset_ensure_containers` is enabled by default when the toolset is deployed. It checks the containers named by effective Container configurations, starts stopped containers, restarts unhealthy ones, and waits up to 120 seconds per container for readiness. An explicit `false` MCP tool setting disables its separate agent-facing tool; container-dependent operations still check readiness as part of their own execution.
 
+### Built-in Skills
+
+The extension ships two skills using the Agent Skills format. Use `al-agent-workflow` for AL diagnostics, symbol lookup, and workspace operations. Use `bc-page-scripting` to author, replay, and verify Business Central web-client tests.
+
+GitHub Copilot discovers the packaged skills through the extension on VS Code 1.109 or later. **Configure Codex MCP Integration** registers links under `~/.agents/skills` to those same packaged directories on the extension host. The extension refreshes its links after upgrades and preserves personal skills with matching names. Start a new agent session after an update. With a remote extension host, the links are local to that host. For other agent clients, point their native skill discovery at the packaged skills if supported. The Toolset MCP server also supplies the shared Toolset instructions at initialization.
+
+Use the AL and AL Symbols MCP tools for focused diagnostics and navigation. Use BC Dev Toolset for workspace builds, dependency refresh, publishing, and tests that require its preparation or isolation. For an intentional rerun against an already prepared test target, the AL MCP can run a specific codeunit or method when the required build and fixtures are deployed.
+
 ### Codex
 
 Codex does not automatically discover MCP servers contributed through the VS Code extension API. Run `BC Dev Toolset: Configure Codex MCP Integration` to add or update the `bc-dev-toolset` MCP server entry in your Codex configuration. The operation also enables automatic configuration maintenance and adds managed global Codex instructions so Codex knows to use BC Dev Toolset MCP operations in your AL workspaces. After an extension upgrade, the extension updates the versioned MCP server path on its first activation; restart Codex afterward to load the new server. You do not need to add these instructions to each AL repository.
 
-Automatic maintenance is disabled while running an Extension Development Host so development checkouts do not replace the deployed extension path. The configure command can still be run explicitly when testing Codex integration.
+Automatic maintenance is disabled while running an Extension Development Host so development checkouts do not replace the deployed extension path. The configure command can still be run explicitly when testing Codex MCP configuration. Built-in Skills link registration is skipped in the Development Host.
 
-Run `BC Dev Toolset: Disable Codex MCP Integration` to opt out and remove the extension-managed MCP entry and global instructions.
+Run `BC Dev Toolset: Disable Codex MCP Integration` to opt out and remove the extension-managed MCP entry, global instructions, and Built-in Skills links.
 
 When Codex integration is enabled, the Toolset also registers the standalone Microsoft AL MCP server as `al` if the installed AL Language extension provides a compatible ALTool launcher. The Toolset refreshes its unchanged registration after AL Language updates. Configure Codex MCP Integration can also repair the standard launcher entry from a missing version of AL Language. Custom entries are preserved. Run Disable Codex MCP Integration to remove the managed entries and stop maintenance. The Microsoft AL tools available to GitHub Copilot inside VS Code are supplied by the AL Language extension.
 
