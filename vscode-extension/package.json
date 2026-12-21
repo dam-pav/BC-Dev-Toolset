@@ -2,7 +2,7 @@
   "name": "bc-dev-toolset",
   "displayName": "Business Central Developer's Toolset",
   "description": "Manage your Business Central development environment. Containers, backups, workspaces and more.",
-  "version": "1.12.3",
+  "version": "1.12.4",
   "publisher": "dam-pav",
   "icon": "assets/bc-dev-toolset.logo.png",
   "license": "MIT",
@@ -995,6 +995,26 @@
                     "type": "boolean",
                     "default": false,
                     "description": "Explicitly install/upgrade and verify the bundled BC Data companion on one named Container, Cloud or OnPrem configuration (Dev, Test or Production); never downgrade or enable data tools implicitly."
+                  },
+                  "bc_dev_toolset_al_debug_set_breakpoint": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Add or remove an AL source breakpoint in the bound VS Code workspace."
+                  },
+                  "bc_dev_toolset_al_debug_start": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Run AL: Debug without publishing. VS Code may prompt for the workspace folder or debug configuration."
+                  },
+                  "bc_dev_toolset_al_debug_stack_trace": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Read the call stack from the active paused AL session."
+                  },
+                  "bc_dev_toolset_al_debug_variables": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Read variables for a stack frame in the active paused AL session."
                   },
                   "bc_dev_toolset_data_list_connections": {
                     "type": "boolean",
