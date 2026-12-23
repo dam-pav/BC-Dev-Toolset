@@ -82,18 +82,21 @@ test('incomplete configuration names both settings and starts no Git or filesyst
   assert.deepEqual(await files.readdir(home), []);
 });
 
-test('initialization installs one broad Codex source adapter with native dispatch and composition', async t => {
+test('initialization installs the same source adapter for Copilot, Codex, and Claude', async t => {
   const { manager, config, root, home, calls, files } = await fixture(t);
   const status = await manager.reconcile(config);
   assert.equal(status.state, 'ready');
   assert.equal(status.commit, 'fixture-commit');
-  assert.equal(status.adapters.length, 1);
+  assert.deepEqual(status.adapters.map(entry => entry.agent).sort(), ['Claude', 'Codex', 'Copilot']);
   assert.deepEqual(calls[0], ['clone', '--', repositoryUrl, root]);
   const text = await files.readFile(adapter(home), 'utf8');
   assert.match(text, /name: bcdevtoolset-curated-source/);
   assert.ok(text.includes(JSON.stringify(root)));
   for (const expected of ['any task', 'skills/entry.md', 'skills/do.md', 'task-start', 'phase-step', 'governed-by', 'no-match', 'failed', 'authorization', 'approval gates', 'original upstream skill directory', 'permissions']) assert.ok(text.includes(expected), expected);
-  for (const other of ['.copilot', '.claude']) await assert.rejects(files.lstat(resolveWithinRoot(home, other)), { code: 'ENOENT' });
+  for (const directory of ['.copilot', '.claude']) {
+    const skill = resolveWithinRoot(home, directory, 'skills', 'bcdevtoolset-curated-source', 'SKILL.md');
+    assert.equal(await files.readFile(skill, 'utf8'), text);
+  }
   await assert.rejects(files.lstat(adapter(home, 'review')), { code: 'ENOENT' });
 });
 
@@ -113,7 +116,7 @@ test('local edits, non-main branches and detached revisions preserve content wit
     assert.equal(status.state, 'warning');
     assert.notEqual(status.updateFailed, true);
     assert.ok(status.lastSuccess);
-    assert.equal(status.adapters.length, 1);
+    assert.equal(status.adapters.length, 3);
     assert.ok(!calls.some(args => args.some(arg => ['pull', 'reset', 'checkout'].includes(arg))));
   }
 });
@@ -156,6 +159,9 @@ test('an absent repository fails safely, does not advertise adapters and permits
   assert.doesNotMatch(JSON.stringify([status, logs]), /secret token|raw backend payload/);
   assert.equal(calls.length, 1);
   await assert.rejects(files.lstat(adapter(home)), { code: 'ENOENT' });
+  for (const directory of ['.copilot', '.claude']) {
+    await assert.rejects(files.lstat(resolveWithinRoot(home, directory, 'skills', 'bcdevtoolset-curated-source')), { code: 'ENOENT' });
+  }
   manager.git = originalGit;
   assert.equal((await manager.reconcile(config)).state, 'ready');
 });
@@ -246,7 +252,7 @@ test('native additions, removals and metadata changes keep a single source adapt
   };
   const status = await manager.reconcile(config);
   assert.equal(status.state, 'ready');
-  assert.equal(status.adapters.length, 1);
+  assert.equal(status.adapters.length, 3);
   assert.equal(await files.readFile(adapter(home), 'utf8'), before);
   assert.deepEqual(await files.readdir(resolveWithinRoot(home, '.agents', 'skills')), ['bcdevtoolset-curated-source']);
 });
@@ -258,7 +264,7 @@ test('a user-owned collision is retained and is not advertised as installed', as
   const status = await manager.reconcile(config);
   assert.notEqual(status.state, 'ready');
   assert.equal(await files.readFile(adapter(home), 'utf8'), 'User owned skill');
-  assert.ok(!status.adapters.some(entry => entry.name === 'bcdevtoolset-curated-source'));
+  assert.deepEqual(status.adapters.map(entry => entry.agent).sort(), ['Claude', 'Copilot']);
 });
 
 test('a checkout lock blocks maintenance without dependent Git calls and is released after failures', async t => {
@@ -377,7 +383,7 @@ test('migration replaces unchanged legacy redirects but preserves edited, unowne
   await files.writeFile(adapter(home, 'personal'), 'user-owned');
   const status = await manager.reconcile(config);
   assert.equal(status.state, 'warning');
-  assert.equal(status.adapters.length, 1);
+  assert.equal(status.adapters.length, 3);
   for (const name of ['review', 'planning']) await assert.rejects(files.lstat(adapter(home, name)), { code: 'ENOENT' });
   assert.equal(await files.readFile(notes, 'utf8'), 'user notes');
   assert.match(await files.readFile(adapter(home, 'edited'), 'utf8'), /user modification/);
@@ -408,7 +414,7 @@ test('a source-name collision preserves legacy redirects until manual resolution
   await files.writeFile(adapter(home), 'user-owned source');
   const status = await manager.reconcile(config);
   assert.equal(status.state, 'warning');
-  assert.equal(status.adapters.length, 0);
+  assert.deepEqual(status.adapters.map(entry => entry.agent).sort(), ['Claude', 'Copilot']);
   assert.match(status.warnings.join(' '), /Resolve the collision manually/);
   assert.equal(await files.readFile(adapter(home, 'review'), 'utf8'), 'Legacy review redirect');
 });

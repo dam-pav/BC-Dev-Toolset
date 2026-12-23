@@ -80,6 +80,14 @@ class BcQualityFiles {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is checked against its explicit authorization root above.
     return fs.writeFile(validatedPath, content); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
   }
+
+  async rename(source, destination) {
+    const validatedSource = await this.checked(source);
+    const validatedDestination = await this.checked(destination);
+    // Both paths are inside the authorized root and cannot traverse symlinks.
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- both paths are checked above.
+    return fs.rename(validatedSource, validatedDestination); // nosemgrep: javascript_pathtraversal_rule-non-literal-fs-filename
+  }
   async appendFile(candidate, content) {
     const validatedPath = await this.checked(candidate);
     // checked confines fixture edits to the authorized root without following links.

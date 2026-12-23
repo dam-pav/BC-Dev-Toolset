@@ -2,7 +2,7 @@
   "name": "bc-dev-toolset",
   "displayName": "Business Central Developer's Toolset",
   "description": "Manage your Business Central development environment. Containers, backups, workspaces and more.",
-  "version": "1.12.4",
+  "version": "1.12.5",
   "publisher": "dam-pav",
   "icon": "assets/bc-dev-toolset.logo.png",
   "license": "MIT",
@@ -1097,13 +1097,13 @@
             "type": "string",
             "scope": "machine",
             "default": "",
-            "description": "GitHub repository URL for a trusted curated skill source. Set this and curatedSkillsPath in User settings to enable checkout maintenance and managed personal Codex skills. Leave both empty until the repository exists. For private HTTPS sources use Configure Curated Skills Access Token (encrypted SecretStorage) or existing Git credentials; SSH uses your SSH authentication. Never embed credentials in this URL."
+            "description": "GitHub repository URL for a trusted curated skill source. Set this and curatedSkillsPath in User settings to enable checkout maintenance and managed personal skills for Copilot, Codex, and Claude. Leave both empty until the repository exists. For private HTTPS sources use Configure Curated Skills Access Token (encrypted SecretStorage) or existing Git credentials; SSH uses your SSH authentication. Never embed credentials in this URL."
           },
           "bcDevToolset.curatedSkillsPath": {
             "type": "string",
             "scope": "machine",
             "default": "",
-            "description": "Absolute path to a dedicated checkout of curatedSkillsRepositoryUrl. Registers one managed source adapter under ~/.agents/skills that delegates skill discovery and routing to skills/entry.md. Clear both settings to remove unchanged managed adapters and retain the checkout."
+            "description": "Absolute path to a dedicated checkout of curatedSkillsRepositoryUrl. Registers a managed source adapter for Copilot, Codex, and Claude that delegates skill discovery and routing to skills/entry.md. Clear both settings to remove unchanged managed adapters and retain the checkout."
           },
           "bcDevToolset.bcQualityPath": {
             "type": "string",
@@ -1159,8 +1159,7 @@
     ],
     "chatInstructions": [
       {
-        "path": "./assets/prompts/bc-dev-toolset-instructions.md",
-        "when": "true"
+        "path": "./assets/prompts/bc-dev-toolset.instructions.md"
       }
     ],
     "commands": [

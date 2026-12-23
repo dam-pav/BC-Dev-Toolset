@@ -107,7 +107,7 @@ Stored tokens apply only to HTTPS. With no stored token, Git uses existing crede
 
 Checkout filters such as Git LFS do not receive the stored token. Sources that require private LFS content or submodules need separate Git authentication and setup; the toolset does not initialize submodules.
 
-Provide a readable, nonempty regular file at `skills/entry.md` in the source repository. The extension registers one source adapter named `bcdevtoolset-curated-source` in `~/.agents/skills` (for example `C:\Users\Damjan\.agents\skills`), alongside existing skills. As with BCQuality, this broadly described adapter directs the agent to the source's Entry instructions with the user's actual request and context. Entry owns discovery and selection of applicable skills, including future additions. The agent follows the source's dispatch and execution instructions, including any lifecycle ordering or composition rules, and resolves supporting files against the original checkout. A failed or unmatched route does not authorize invented substitute execution.
+Provide a readable, nonempty regular file at `skills/entry.md` in the source repository. The extension registers `bcdevtoolset-curated-source` in `~/.copilot/skills`, `~/.agents/skills`, and `~/.claude/skills`, alongside existing skills. The adapter directs the agent to the source's Entry instructions with the user's actual request and context. Entry owns discovery and selection of applicable skills, including future additions. The agent follows the source's dispatch and execution instructions, including any lifecycle ordering or composition rules, and resolves supporting files against the original checkout. A failed or unmatched route does not authorize invented substitute execution.
 
 Keep native skills at `skills/<name>/SKILL.md` and supporting routing documents beside `skills/entry.md`, following your source's own contract. The toolset validates the entry point rather than maintaining a separate per-skill registry or imposing a directory-name length limit. Symlinked entry points are rejected. The checkout need not be a workspace folder. Only configure a source you trust: its instructions guide the agent's work. Discovery does not grant filesystem permissions; a restricted agent may need access to the checkout. Start a new agent session after registration if the source adapter has not appeared; request `bcdevtoolset-curated-source` explicitly when needed.
 
@@ -141,9 +141,15 @@ GitHub Copilot discovers the packaged skills through the extension on VS Code 1.
 
 Use the AL and AL Symbols MCP tools for focused diagnostics and navigation. Use BC Dev Toolset for workspace builds, dependency refresh, publishing, and tests that require its preparation or isolation. For an intentional rerun against an already prepared test target, the AL MCP can run a specific codeunit or method when the required build and fixtures are deployed.
 
+### Shared skill routing in VS Code
+
+Copilot receives the shared instructions through the extension's chat contribution. With BCQuality or curated skills configured, the extension also maintains `~/.claude/rules/bc-dev-toolset.md` for the Claude harness and preserves any personal or modified rule at that path. Codex receives the same instructions through the setup below. The instructions invoke the curated source at task start and BCQuality for Business Central or AL work when the corresponding skill is available.
+
+Additional agents can receive the policy through BC Dev Toolset MCP initialization if their client reads server instructions, or load the packaged `assets/prompts/bc-dev-toolset.instructions.md` through their own instructions feature. Start a new session after setup or an extension upgrade.
+
 ### Codex
 
-Codex does not automatically discover MCP servers contributed through the VS Code extension API. Run `BC Dev Toolset: Configure Codex MCP Integration` to add or update the `bc-dev-toolset` MCP server entry in your Codex configuration. The operation also enables automatic configuration maintenance and adds managed global Codex instructions so Codex knows to use BC Dev Toolset MCP operations in your AL workspaces. After an extension upgrade, the extension updates the versioned MCP server path on its first activation; restart Codex afterward to load the new server. You do not need to add these instructions to each AL repository.
+Codex does not automatically discover MCP servers contributed through the VS Code extension API. Run `BC Dev Toolset: Configure Codex MCP Integration` to add or update the `bc-dev-toolset` MCP server entry in your Codex configuration. The operation enables automatic maintenance and adds the shared instructions to the managed block in Codex's global instructions. On first activation after an upgrade, the extension refreshes the managed instructions and versioned MCP server path. Start a new Codex session to load the updated configuration.
 
 Automatic maintenance is disabled while running an Extension Development Host so development checkouts do not replace the deployed extension path. The configure command can still be run explicitly when testing Codex MCP configuration. Built-in Skills link registration is skipped in the Development Host.
 
@@ -197,7 +203,7 @@ The `AL compatibility` workflow runs daily, on relevant pull requests, and manua
 
 | Operation | Description |
 | --- | --- |
-| `Update Curated Skills` | Maintains the configured source checkout and personal Codex skills, then opens the status report. |
+| `Update Curated Skills` | Maintains the configured source checkout and personal skills for Copilot, Codex, and Claude, then opens the status report. |
 | `Show Curated Skills Status` | Opens the current source maintenance status without starting maintenance. |
 | `Configure Curated Skills Access Token` | Stores or replaces the current HTTPS repository token through masked input and encrypted VS Code SecretStorage. |
 | `Remove Curated Skills Access Token` | Removes the current repository's stored token while preserving its checkout and skills. |
@@ -347,7 +353,7 @@ At startup, legacy `dam-pav.bcdevtoolset` and `dam-pav.bcDevToolset` setting nam
 | `bcDevToolset.shortcuts` | Shortcut mode used for container creation flows. Default: `None`. |
 | `bcDevToolset.hostHelperFolder` | BcContainerHelper host helper folder used by runtime operations. Default: `C:\ProgramData\BcContainerHelper`. |
 | `bcDevToolset.curatedSkillsRepositoryUrl` | Machine-specific User URL of the trusted GitHub skill source; empty by default. Set together with curatedSkillsPath once the repository exists. |
-| `bcDevToolset.curatedSkillsPath` | Machine-specific User path to a dedicated source checkout; empty by default. Registers managed personal Codex adapters under ~/.agents/skills. |
+| `bcDevToolset.curatedSkillsPath` | Machine-specific User path to a dedicated source checkout. Registers managed adapters for Copilot, Codex, and Claude. Default: empty. |
 
 ### Workspace settings
 

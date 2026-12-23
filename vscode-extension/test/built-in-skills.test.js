@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { readAgentInstructions } = require('../agent-instructions');
+const { readAgentInstructions, syncClaudeInstructions } = require('../agent-instructions');
 const { BcQualityFiles } = require('../bcquality-files');
 const { syncBuiltInSkills } = require('../built-in-skills');
 const { __test: { getServerInstructions } } = require('../mcp-server');
@@ -247,13 +247,18 @@ test('AL workflow supports folder-only context and carries the effective package
   assert.doesNotMatch(cli, /(?:\/packagecachepath:|--packagecachepath )"[^"\r\n]*\.alpackages/);
 });
 
-test('Copilot and MCP clients share routing for focused AL operations and workspace validation', async () => {
+test('VS Code chat and MCP clients receive the same task and AL operation routing', async () => {
   const files = new BcQualityFiles(extensionPath);
   const [contribution] = manifest.contributes.chatInstructions;
   const markdown = await files.readFile(resolveWithinRoot(extensionPath, contribution.path), 'utf8');
   const sharedPolicy = readAgentInstructions();
-  assert.equal(sharedPolicy, markdown.trim());
+  assert.equal(contribution.when, undefined);
+  assert.match(contribution.path, /\.instructions\.md$/);
+  assert.match(markdown, /^---\r?\napplyTo: "\*\*"\r?\n---\r?\n/);
+  assert.ok(markdown.trim().endsWith(sharedPolicy));
   assert.ok(getServerInstructions().includes(sharedPolicy), 'MCP initialization should include the packaged policy');
+  assert.match(sharedPolicy, /At the start of each task.*bcdevtoolset-curated-source/);
+  assert.match(sharedPolicy, /For Business Central or AL work.*bcdevtoolset-bcquality/);
   assert.match(sharedPolicy, /al_getdiagnostics[^\n]*existing diagnostics/);
   const rerunRule = sharedPolicy.split('\n').find(line => line.includes('al_run_tests'));
   assert.match(rerunRule, /test method or codeunit/);
@@ -262,6 +267,28 @@ test('Copilot and MCP clients share routing for focused AL operations and worksp
   assert.match(rerunRule, /Toolset test operation to validate pending edits/);
   assert.match(sharedPolicy, /ordinary compile, build, or validation request[^\n]*bc_dev_toolset_build_all_apps/);
   assert.match(sharedPolicy, /failed operation does not authorize rerunning it through another tool/i);
+});
+
+test('Claude receives the shared policy as a native rule and cleanup preserves personal rules', async t => {
+  const { homeRoot: home, files } = await fixture(t);
+  const rule = resolveWithinRoot(home, '.claude', 'rules', 'bc-dev-toolset.md');
+  assert.equal((await syncClaudeInstructions(home, false)).changed, false);
+  await assert.rejects(files.lstat(rule), { code: 'ENOENT' });
+
+  assert.equal((await syncClaudeInstructions(home, true)).changed, true);
+  const content = await files.readFile(rule, 'utf8');
+  assert.ok(content.includes(readAgentInstructions().replace(/\r\n/g, '\n')));
+  assert.equal((await syncClaudeInstructions(home, true)).changed, false);
+  assert.equal((await syncClaudeInstructions(home, false)).changed, true);
+  await assert.rejects(files.lstat(rule), { code: 'ENOENT' });
+
+  await files.writeFile(rule, 'Personal rule');
+  for (const enabled of [true, false]) {
+    const result = await syncClaudeInstructions(home, enabled);
+    assert.equal(result.changed, false);
+    assert.match(result.warning, /user-owned or modified.*reload VS Code/);
+    assert.equal(await files.readFile(rule, 'utf8'), 'Personal rule');
+  }
 });
 
 test('reports recovery without leaking the underlying filesystem error when packaged policy is missing', async t => {
@@ -275,6 +302,9 @@ test('reports recovery without leaking the underlying filesystem error when pack
     require(name) {
       if (name === 'fs') return require('node:fs');
       if (name === './path-security') return { authorizeRoot, resolveWithinRoot };
+      if (name === 'node:crypto') return require('node:crypto');
+      if (name === './bcquality-files') return { BcQualityFiles };
+      if (name === './bcquality-integration') return require('../bcquality-integration');
       assert.fail(`unexpected instructions module dependency: ${name}`);
     }
   });
@@ -282,7 +312,7 @@ test('reports recovery without leaking the underlying filesystem error when pack
   assert.throws(isolatedModule.exports.readAgentInstructions, error => {
     assert.match(error.message, /packaged instructions file is missing/i);
     assert.match(error.message, /reinstall the extension.*reload VS Code and restart the agent/i);
-    assert.doesNotMatch(error.message, /ENOENT|bc-dev-toolset-instructions\.md/);
+    assert.doesNotMatch(error.message, /ENOENT|bc-dev-toolset\.instructions\.md/);
     assert.equal(error.message.includes(extensionRoot), false);
     return true;
   });

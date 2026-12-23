@@ -14,6 +14,7 @@ const { validateRepositoryUrl, validateClonePath, CuratedSkillsConfigurationFail
 
 const owner = 'bc-dev-toolset/curated-skills';
 const prefix = 'bcdevtoolset-curated-';
+const agentDirectories = { Codex: '.agents', Copilot: '.copilot', Claude: '.claude' };
 const safeName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const execute = promisify(execFile);
 const recovery = 'Run Show Curated Skills Status, inspect the checkout and personal adapters, then correct the curatedSkillsRepositoryUrl/curatedSkillsPath User settings or Git access before retrying Update Curated Skills.';
@@ -91,13 +92,13 @@ class CuratedSkillsIntegration {
     let current = this.home;
     for (const segment of [undefined, ...path.relative(this.home, target).split(path.sep).filter(Boolean)]) {
       if (segment !== undefined) current = resolveWithinRoot(current, segment);
-      if ((await exists(this.files, current))?.isSymbolicLink()) fail('The personal adapter path must not traverse a symlink. Inspect ~/.agents/skills and ~/.bcdevtoolset before retrying.');
+      if ((await exists(this.files, current))?.isSymbolicLink()) fail('The personal adapter path must not traverse a symlink. Inspect the personal skills directories and ~/.bcdevtoolset before retrying.');
     }
     return target;
   }
 
-  async adapterNames() {
-    const directory = await this.homePath('.agents', 'skills');
+  async adapterNames(agentDirectory) {
+    const directory = await this.homePath(agentDirectory, 'skills');
     if (!await exists(this.files, directory)) return [];
     return (await this.files.readdir(directory)).filter(name => name.startsWith(prefix) && safeName.test(name));
   }
@@ -124,9 +125,12 @@ class CuratedSkillsIntegration {
         if (previous.path === root && previous.repositoryUrl === repository.url) this.status.commit = previous.commit;
       }
       stage = 'personal adapter inspection';
-      if (!root && !(await this.adapterNames()).length) {
-        this.status.state = 'disabled';
-        return this.status;
+      if (!root) {
+        const installed = await Promise.all(Object.values(agentDirectories).map(directory => this.adapterNames(directory)));
+        if (installed.every(names => !names.length)) {
+          this.status.state = 'disabled';
+          return this.status;
+        }
       }
       stage = 'maintenance lock acquisition';
       this.status.sideEffects = 'partially-completed';
@@ -139,7 +143,7 @@ class CuratedSkillsIntegration {
       }
       if (!root) {
         stage = 'managed adapter cleanup';
-        await this.syncAdapters(undefined, []);
+        await this.syncAdapters(undefined);
         this.status.state = this.status.warnings.length ? 'warning' : 'disabled';
         this.status.sideEffects = 'completed';
         return this.status;
@@ -157,7 +161,7 @@ class CuratedSkillsIntegration {
       stage = 'checkout revision inspection';
       const commit = await this.git(['-C', root, 'rev-parse', 'HEAD']);
       stage = 'personal adapter registration';
-      await this.syncAdapters(root, [{ name: 'source' }]);
+      await this.syncAdapters(root);
       this.status.commit = commit;
       this.status.state = this.status.warnings.length ? 'warning' : 'ready';
       if (!this.status.updateFailed) this.status.lastSuccess = new Date().toISOString();
@@ -223,11 +227,18 @@ class CuratedSkillsIntegration {
     }
   }
 
-  async syncAdapters(root, available) {
-    const selected = new Map(available.map(skill => [`${prefix}${skill.name}`, skill]));
-    const names = new Set([...selected.keys(), ...await this.adapterNames()]);
+  async syncAdapters(root) {
+    for (const [agent, agentDirectory] of Object.entries(agentDirectories)) {
+      await this.syncAgentAdapters(root, agent, agentDirectory);
+    }
+  }
+
+  async syncAgentAdapters(root, agent, agentDirectory) {
+    const sourceName = `${prefix}source`;
+    const names = new Set(root ? [sourceName, ...await this.adapterNames(agentDirectory)] : await this.adapterNames(agentDirectory));
+    let sourceInstalled = false;
     for (const name of names) {
-      const directory = await this.homePath('.agents', 'skills', name);
+      const directory = await this.homePath(agentDirectory, 'skills', name);
       const skillFile = resolveWithinRoot(directory, 'SKILL.md');
       const ownershipFile = resolveWithinRoot(directory, '.bcdevtoolset-owner.json');
       let managed = false;
@@ -244,14 +255,13 @@ class CuratedSkillsIntegration {
           managed = record?.owner === owner && record?.sha256 === digest(await this.files.readFile(skillFile, 'utf8'));
         }
         if (!managed) {
-          this.status.warnings.push(`Personal skill ${name} is user-owned or modified and was left untouched. Resolve the collision manually to enable its managed adapter.`);
+          this.status.warnings.push(`${agent} personal skill ${name} is user-owned or modified and was left untouched. Resolve the collision manually to enable its managed adapter.`);
           continue;
         }
       }
-      const skill = selected.get(name);
-      if (!root || !skill) {
+      if (!root || name !== sourceName) {
         // Do not remove usable legacy registration until its replacement is installed.
-        if (root && !this.status.adapters.length) continue;
+        if (root && !sourceInstalled) continue;
         if (managed) {
           await this.files.unlink(skillFile);
           await this.files.unlink(ownershipFile);
@@ -260,11 +270,12 @@ class CuratedSkillsIntegration {
         }
         continue;
       }
-      const content = wrapper(root, skill);
+      const content = wrapper(root);
       await this.files.mkdir(directory, { recursive: true });
       await this.files.writeFile(skillFile, content);
       await this.files.writeFile(ownershipFile, JSON.stringify({ owner, sha256: digest(content) }) + '\n');
-      this.status.adapters.push({ agent: 'Codex', name, path: skillFile });
+      this.status.adapters.push({ agent, name, path: skillFile });
+      sourceInstalled = true;
     }
   }
 }

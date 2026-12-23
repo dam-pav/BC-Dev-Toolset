@@ -1,6 +1,16 @@
+---
+applyTo: "**"
+---
+
 # BC Dev Toolset instructions
 
-Use the built-in `al-agent-workflow` skill for AL tooling and `bc-page-scripting` for Business Central web-client validation.
+Use the built-in `al-agent-workflow` skill for AL tooling and `bc-page-scripting` for Business Central web-client validation when those skills are available.
+
+## Route tasks through configured skill collections
+
+- At the start of each task, if `bcdevtoolset-curated-source` is available, use it to identify applicable skills and follow their workflow from the outset.
+- For Business Central or AL work, including planning, implementation, review, troubleshooting, and knowledge questions, use `bcdevtoolset-bcquality` if available before planning or carrying out the work.
+- Follow each adapter's `skills/entry.md` routing instructions with the user's actual goal and available context. Apply the dispatched skills in the prescribed order, including any lifecycle and phase requirements.
 
 ## Use AL MCP for focused investigation
 
