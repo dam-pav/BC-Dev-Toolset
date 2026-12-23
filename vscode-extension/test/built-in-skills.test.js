@@ -302,7 +302,9 @@ test('reports recovery without leaking the underlying filesystem error when pack
     require(name) {
       if (name === 'fs') return require('node:fs');
       if (name === './path-security') return { authorizeRoot, resolveWithinRoot };
-      if (['node:crypto', './bcquality-files', './bcquality-integration'].includes(name)) return require(name.startsWith('./') ? `.${name}` : name);
+      if (name === 'node:crypto') return require('node:crypto');
+      if (name === './bcquality-files') return { BcQualityFiles };
+      if (name === './bcquality-integration') return require('../bcquality-integration');
       assert.fail(`unexpected instructions module dependency: ${name}`);
     }
   });

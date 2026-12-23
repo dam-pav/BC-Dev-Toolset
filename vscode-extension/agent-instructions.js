@@ -29,6 +29,11 @@ function ownedRule(body) {
   return `<!-- BC Dev Toolset managed rule: ${hash} -->\n${body}`;
 }
 
+async function removeTemporaryRule(files, temporary) {
+  try { await files.unlink(temporary); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
 async function syncClaudeInstructions(homeDirectory, enabled) {
   const home = authorizeRoot(homeDirectory, 'Claude user home');
   const files = new BcQualityFiles(home);
@@ -65,8 +70,7 @@ async function syncClaudeInstructions(homeDirectory, enabled) {
       else if (await readRule() === current) await files.rename(temporary, rule);
       else return { changed: false, warning: 'The personal Claude rule changed during maintenance. Inspect it and reload VS Code.' };
     } finally {
-      try { await files.unlink(temporary); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      await removeTemporaryRule(files, temporary);
     }
     return { changed: true };
   } finally { await release(); }
