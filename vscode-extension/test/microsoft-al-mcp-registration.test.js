@@ -151,6 +151,10 @@ function configureFixture(t, { enabled = false } = {}) {
     },
     config() { return fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : ''; }, // nosemgrep -- contained test fixture
     integrationEnabled() { return enabled; },
+    seedGlobalInstructions(content) {
+      fs.mkdirSync(path.dirname(agentsFile), { recursive: true }); // nosemgrep -- contained test fixture
+      fs.writeFileSync(agentsFile, content); // nosemgrep -- contained test fixture
+    },
     globalInstructions() { return fs.existsSync(agentsFile) ? fs.readFileSync(agentsFile, 'utf8') : undefined; }, // nosemgrep -- contained test fixture
     hasTemporaryConfig() {
       return fs.readdirSync(path.dirname(configFile)).some(name => name.startsWith('config.toml.') && name.endsWith('.tmp')); // nosemgrep -- contained test fixture
@@ -158,6 +162,27 @@ function configureFixture(t, { enabled = false } = {}) {
     verifyCopilotUnchanged() { assert.equal(fs.readFileSync(copilotFile, 'utf8'), copilotContent); } // nosemgrep -- contained test fixture
   };
 }
+
+test('Codex startup adds source skill routing to existing managed instructions', async t => {
+  const fixture = configureFixture(t, { enabled: true });
+  fixture.seedGlobalInstructions([
+    '# Personal instructions',
+    '<!-- BEGIN bc-dev-toolset-codex-mcp -->',
+    '# BC Dev Toolset instructions',
+    'Use the built-in `al-agent-workflow` skill for AL tooling.',
+    '<!-- END bc-dev-toolset-codex-mcp -->',
+    ''
+  ].join('\n'));
+
+  await fixture.start();
+
+  const instructions = fixture.globalInstructions();
+  assert.match(instructions, /^# Personal instructions\r?\n/);
+  assert.equal(instructions.match(/<!-- BEGIN bc-dev-toolset-codex-mcp -->/g).length, 1);
+  assert.match(instructions, /^- At the start of each task, if `bcdevtoolset-curated-source` is available, use it/m);
+  assert.match(instructions, /^- For Business Central or AL work, including [^\r\n]+, use `bcdevtoolset-bcquality` if available/m);
+  assert.match(instructions, /Follow each adapter's `skills\/entry\.md` routing instructions/);
+});
 
 test('automatic Codex opt-out reports partial skill cleanup as a failed outcome and warns the user', async t => {
   const fixture = configureFixture(t, { enabled: true });
