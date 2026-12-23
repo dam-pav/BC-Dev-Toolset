@@ -7,6 +7,8 @@ const { authorizeRoot, resolveWithinRoot } = require('./path-security');
 const extensionRoot = authorizeRoot(__dirname, 'Installed extension directory');
 const instructionsPath = resolveWithinRoot(extensionRoot, 'assets', 'prompts', 'bc-dev-toolset.instructions.md');
 
+class PackagedAgentInstructionsError extends Error {}
+
 function readAgentInstructions() {
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed path segments are contained by the authorized extension installation.
@@ -18,7 +20,7 @@ function readAgentInstructions() {
       : ['EACCES', 'EPERM'].includes(error.code)
         ? 'access to the packaged instructions file was denied'
         : 'the packaged instructions file could not be read';
-    throw new Error(`BC Dev Toolset could not load its agent instructions because ${reason}. Check the extension folder permissions or reinstall the extension, then reload VS Code and restart the agent.`);
+    throw new PackagedAgentInstructionsError(`BC Dev Toolset could not load its agent instructions because ${reason}. Check the extension folder permissions or reinstall the extension, then reload VS Code and restart the agent.`);
   }
 }
 
@@ -70,4 +72,4 @@ async function syncClaudeInstructions(homeDirectory, enabled) {
   } finally { await release(); }
 }
 
-module.exports = { readAgentInstructions, syncClaudeInstructions };
+module.exports = { PackagedAgentInstructionsError, readAgentInstructions, syncClaudeInstructions };

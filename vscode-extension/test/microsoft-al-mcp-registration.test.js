@@ -14,6 +14,8 @@ const extensionRoot = authorizeRoot(path.resolve(__dirname, '..'), 'Extension so
 const extensionFile = resolveWithinRoot(extensionRoot, 'extension.js');
 const extensionSource = fs.readFileSync(extensionFile, 'utf8'); // nosemgrep -- fixed source file under the authorized extension root
 const localRequire = createRequire(extensionFile);
+const instructionsModule = resolveWithinRoot(extensionRoot, 'agent-instructions.js');
+const instructionsSource = fs.readFileSync(instructionsModule, 'utf8'); // nosemgrep -- fixed source file under the authorized extension root
 
 function configureFixture(t, { enabled = false, bcQualityPath } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bcdevtoolset-microsoft-al-mcp-'));
@@ -92,6 +94,17 @@ function configureFixture(t, { enabled = false, bcQualityPath } = {}) {
       require(name) {
         if (name === 'vscode') return vscode;
         if (name === 'os') return { ...os, homedir: () => root };
+        if (name === './agent-instructions' && host.packagedInstructionsError) {
+          const instructions = { exports: {} };
+          vm.runInNewContext(instructionsSource, {
+            module: instructions,
+            __dirname: extensionRoot,
+            require: dependency => dependency === 'fs' ? {
+              readFileSync() { throw host.packagedInstructionsError; }
+            } : localRequire(dependency)
+          }, { filename: instructionsModule });
+          return instructions.exports;
+        }
         if (name === './built-in-skills') return {
           syncBuiltInSkills: options => host.syncBuiltInSkills
             ? host.syncBuiltInSkills(options)
@@ -160,7 +173,7 @@ function configureFixture(t, { enabled = false, bcQualityPath } = {}) {
       fs.writeFileSync(agentsFile, content); // nosemgrep -- contained test fixture
     },
     globalInstructions() { return fs.existsSync(agentsFile) ? fs.readFileSync(agentsFile, 'utf8') : undefined; }, // nosemgrep -- contained test fixture
-    claudeInstructions() { return fs.readFileSync(claudeRule, 'utf8'); }, // nosemgrep -- contained test fixture
+    claudeInstructions() { return fs.existsSync(claudeRule) ? fs.readFileSync(claudeRule, 'utf8') : undefined; }, // nosemgrep -- contained test fixture
     hasTemporaryConfig() {
       return fs.readdirSync(path.dirname(configFile)).some(name => name.startsWith('config.toml.') && name.endsWith('.tmp')); // nosemgrep -- contained test fixture
     },
@@ -195,6 +208,25 @@ test('VS Code startup provides Claude rules for configured sources independently
   assert.ok(fixture.claudeInstructions().includes(readAgentInstructions().replace(/\r\n/g, '\n')));
   assert.equal(fixture.globalInstructions(), undefined);
   assert.equal(fixture.config().includes('[mcp_servers.bc-dev-toolset]'), false);
+});
+
+test('Claude setup preserves packaged instruction diagnostics and stops before writing a rule', async t => {
+  for (const [code, reason] of [
+    ['ENOENT', /packaged instructions file is missing/],
+    ['EACCES', /access to the packaged instructions file was denied/]
+  ]) {
+    const fixture = configureFixture(t, { bcQualityPath: 'configured path' });
+    fixture.host.packagedInstructionsError = Object.assign(new Error('private backend payload'), { code });
+
+    await fixture.start();
+
+    const message = fixture.messages.find(line => line.startsWith('Claude instructions:'));
+    assert.match(message, reason);
+    assert.match(message, /check the extension folder permissions or reinstall the extension, then reload VS Code/i);
+    assert.match(message, /No Claude rule changes were started/);
+    assert.doesNotMatch(message, /private backend payload|\.claude\/rules/);
+    assert.equal(fixture.claudeInstructions(), undefined);
+  }
 });
 
 test('automatic Codex opt-out reports partial skill cleanup as a failed outcome and warns the user', async t => {

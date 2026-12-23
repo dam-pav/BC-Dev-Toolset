@@ -26,7 +26,7 @@ const { assertWithinRoot, authorizeRoot, resolveWithinRoot } = require('./path-s
 const { registerBcQualityIntegration } = require('./bcquality-vscode');
 const { registerCuratedSkillsIntegration } = require('./curated-skills-vscode');
 const { syncBuiltInSkills } = require('./built-in-skills');
-const { readAgentInstructions, syncClaudeInstructions } = require('./agent-instructions');
+const { PackagedAgentInstructionsError, readAgentInstructions, syncClaudeInstructions } = require('./agent-instructions');
 const { backendFailureDetails } = require('./skill-source-diagnostics');
 const { alDebugError, alDebugTools } = require('./al-debug-tools');
 const { createAlDebugRuntime } = require('./al-debug-runtime');
@@ -145,6 +145,10 @@ async function activate(context) {
         const result = await syncClaudeInstructions(os.homedir(), enabled);
         if (result.warning) writeOutput(`Claude instructions: ${result.warning}`);
       } catch (error) {
+        if (error instanceof PackagedAgentInstructionsError) {
+          writeOutput(`Claude instructions: ${error.message} No Claude rule changes were started.`);
+          return;
+        }
         const { statusSuffix } = backendFailureDetails(error);
         const reason = ['EACCES', 'EPERM'].includes(error?.code) ? 'Access was denied. ' : '';
         writeOutput(`Claude instructions: managed rule setup or cleanup failed${statusSuffix}. ${reason}The rule may have changed. Inspect ~/.claude/rules/bc-dev-toolset.md and its directory permissions, then reload VS Code.`);
