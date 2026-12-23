@@ -1,6 +1,10 @@
+---
+applyTo: "**"
+---
+
 # BC Dev Toolset instructions
 
-Use the built-in `al-agent-workflow` skill for AL tooling and `bc-page-scripting` for Business Central web-client validation.
+Use the built-in `al-agent-workflow` skill for AL tooling and `bc-page-scripting` for Business Central web-client validation when those skills are available.
 
 ## Route tasks through configured skill collections
 

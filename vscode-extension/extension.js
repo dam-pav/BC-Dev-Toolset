@@ -26,7 +26,8 @@ const { assertWithinRoot, authorizeRoot, resolveWithinRoot } = require('./path-s
 const { registerBcQualityIntegration } = require('./bcquality-vscode');
 const { registerCuratedSkillsIntegration } = require('./curated-skills-vscode');
 const { syncBuiltInSkills } = require('./built-in-skills');
-const { readAgentInstructions } = require('./agent-instructions');
+const { readAgentInstructions, syncClaudeInstructions } = require('./agent-instructions');
+const { backendFailureDetails } = require('./skill-source-diagnostics');
 const { alDebugError, alDebugTools } = require('./al-debug-tools');
 const { createAlDebugRuntime } = require('./al-debug-runtime');
 const { redactContainerHelperCommandLines } = require('./operation-output');
@@ -133,6 +134,24 @@ async function activate(context) {
   outputChannel = vscode.window.createOutputChannel('BC Dev Toolset');
   context.subscriptions.push(outputChannel);
   await migrateSettingsOnStartup(vscode, context, writeOutput);
+  let claudeInstructionsSync = Promise.resolve();
+  function refreshClaudeInstructions() {
+    if (isExtensionDevelopmentMode()) return;
+    claudeInstructionsSync = claudeInstructionsSync.then(async () => {
+      try {
+        const configuration = getConfiguration();
+        const configured = name => Boolean(configuration.inspect(name)?.globalValue);
+        const enabled = configured('bcQualityPath') || (configured('curatedSkillsRepositoryUrl') && configured('curatedSkillsPath'));
+        const result = await syncClaudeInstructions(os.homedir(), enabled);
+        if (result.warning) writeOutput(`Claude instructions: ${result.warning}`);
+      } catch (error) {
+        const { statusSuffix } = backendFailureDetails(error);
+        const reason = ['EACCES', 'EPERM'].includes(error?.code) ? 'Access was denied. ' : '';
+        writeOutput(`Claude instructions: managed rule setup or cleanup failed${statusSuffix}. ${reason}The rule may have changed. Inspect ~/.claude/rules/bc-dev-toolset.md and its directory permissions, then reload VS Code.`);
+      }
+    });
+    return claudeInstructionsSync;
+  }
   registerBcQualityIntegration(vscode, context, {
     getPath: () => getConfiguration().inspect('bcQualityPath')?.globalValue ?? '',
     log: writeOutput,
@@ -173,6 +192,9 @@ async function activate(context) {
       if (!codexMcpSettingUpdateInProgress && affectsToolsetConfiguration(event, 'codexMcpIntegration.enabled')) {
         queueCodexMcpReconciliation(context, { notifyWhenChanged: true });
       }
+      if (['bcQualityPath', 'curatedSkillsRepositoryUrl', 'curatedSkillsPath'].some(name => affectsToolsetConfiguration(event, name))) {
+        refreshClaudeInstructions();
+      }
     }),
     startMcpBridgeServer(context),
     startMcpPromptSessionCleanup(),
@@ -200,6 +222,7 @@ async function activate(context) {
 
   runtimeSyncPromise = syncRuntimeToolsetAfterExtensionUpdate(context);
   queueCodexMcpReconciliation(context, { migrateLegacySetting: true, notifyWhenChanged: true });
+  await refreshClaudeInstructions();
 }
 
 function deactivate() {}

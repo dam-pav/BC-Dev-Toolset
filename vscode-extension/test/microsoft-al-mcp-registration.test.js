@@ -15,11 +15,12 @@ const extensionFile = resolveWithinRoot(extensionRoot, 'extension.js');
 const extensionSource = fs.readFileSync(extensionFile, 'utf8'); // nosemgrep -- fixed source file under the authorized extension root
 const localRequire = createRequire(extensionFile);
 
-function configureFixture(t, { enabled = false } = {}) {
+function configureFixture(t, { enabled = false, bcQualityPath } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bcdevtoolset-microsoft-al-mcp-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true })); // nosemgrep -- root belongs exclusively to this test
   const configFile = resolveWithinRoot(root, '.codex', 'config.toml');
   const agentsFile = resolveWithinRoot(root, '.codex', 'AGENTS.md');
+  const claudeRule = resolveWithinRoot(root, '.claude', 'rules', 'bc-dev-toolset.md');
   const launcherPath = version => resolveWithinRoot(root, 'extensions', `ms-dynamics-smb.al-${version}`, 'bin', 'altool.exe');
   const copilotFile = resolveWithinRoot(root, '.copilot', 'mcp-config.json');
   const copilotContent = '{"mcpServers":{"al":{"command":"manual-copilot-launcher"}}}\n';
@@ -31,7 +32,10 @@ function configureFixture(t, { enabled = false } = {}) {
   const globalState = new Map();
   const host = { launcherPath: undefined };
   const configuration = {
-    inspect: key => key === 'codexMcpIntegration.enabled' ? { globalValue: enabled } : undefined,
+    inspect(key) {
+      if (key === 'codexMcpIntegration.enabled') return { globalValue: enabled };
+      if (key === 'bcQualityPath') return { globalValue: bcQualityPath };
+    },
     update: async (key, value) => {
       assert.equal(key, 'codexMcpIntegration.enabled');
       enabled = value;
@@ -156,6 +160,7 @@ function configureFixture(t, { enabled = false } = {}) {
       fs.writeFileSync(agentsFile, content); // nosemgrep -- contained test fixture
     },
     globalInstructions() { return fs.existsSync(agentsFile) ? fs.readFileSync(agentsFile, 'utf8') : undefined; }, // nosemgrep -- contained test fixture
+    claudeInstructions() { return fs.readFileSync(claudeRule, 'utf8'); }, // nosemgrep -- contained test fixture
     hasTemporaryConfig() {
       return fs.readdirSync(path.dirname(configFile)).some(name => name.startsWith('config.toml.') && name.endsWith('.tmp')); // nosemgrep -- contained test fixture
     },
@@ -182,6 +187,14 @@ test('Codex startup adds source skill routing to existing managed instructions',
   assert.match(instructions, /^- At the start of each task, if `bcdevtoolset-curated-source` is available, use it/m);
   assert.match(instructions, /^- For Business Central or AL work, including [^\r\n]+, use `bcdevtoolset-bcquality` if available/m);
   assert.match(instructions, /Follow each adapter's `skills\/entry\.md` routing instructions/);
+});
+
+test('VS Code startup provides Claude rules for configured sources independently of Codex', async t => {
+  const fixture = configureFixture(t, { bcQualityPath: 'configured path' });
+  await fixture.start();
+  assert.ok(fixture.claudeInstructions().includes(readAgentInstructions().replace(/\r\n/g, '\n')));
+  assert.equal(fixture.globalInstructions(), undefined);
+  assert.equal(fixture.config().includes('[mcp_servers.bc-dev-toolset]'), false);
 });
 
 test('automatic Codex opt-out reports partial skill cleanup as a failed outcome and warns the user', async t => {
